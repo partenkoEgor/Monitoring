@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         TH Management — Team Helper
 // @namespace    th-management-team-helper
-// @version      1.46
-// @description  Четырнадцать помощников в одном скрипте: превью вложений при наведении с полноэкранным просмотром (поворот на 90° и масштабирование колесом мыши), тултип на статусе тикета (для закрытых — предыдущий статус и кто его выставил, для In progress и In progress (M) — у кого в работе; с именем и отделом из справочника админов), поиск лимитов по странице Confluence при выделении текста, справочник админов (имя и отдел по логину) в окне истории тикета, автоподстановка своего Reddy ID в модалку экспорта файла, автоподстановка диапазона дат в фильтр, кнопка «Данные тикета» в форме редактирования и в каждой строке таблицы, которая копирует собранные поля и опциональный шаблон комментария в буфер обмена, кнопка «Добавить шаблонный комментарий» над Comment (internal) с готовыми текстами по статусу тикета, компактные кнопки вместо длинных ссылок на файлы в таблице, копирование значения любой ячейки по клику, копирование всего столбца кнопкой на заголовке, обмен сохранёнными фильтрами с коллегами через текстовый код и значок у Transaction ID, который показывает скрин, приложенный к транзакции в отчётах Deposit requests и Withdrawal requests (отчёт выбирается по типу тикета), а выделение номера в поле Agent wallet показывает, какому субагенту принадлежит кошелёк, по листу Payment references. На страницах отчётов requestwithdrawal и requestrefill работает только превью вложений. Каждую функцию можно включить или выключить в блоке CONFIG или через панель настроек на странице (кнопка в левом нижнем углу).
+// @version      1.47
+// @description  Четырнадцать помощников в одном скрипте: превью вложений при наведении с полноэкранным просмотром (поворот на 90° и масштабирование колесом мыши), тултип на статусе тикета (для закрытых — предыдущий статус и кто его выставил, для In progress и In progress (M) — у кого в работе; с именем и отделом из справочника админов), поиск лимитов по странице Confluence при выделении текста, справочник админов (имя и отдел по логину) в окне истории тикета, автоподстановка своего Reddy ID в модалку экспорта файла, автоподстановка диапазона дат в фильтр, кнопка «Данные тикета» в форме редактирования и в каждой строке таблицы, которая копирует собранные поля и опциональный шаблон комментария в буфер обмена, кнопка «Добавить шаблонный комментарий» над Comment (internal) с готовыми текстами по статусу тикета, компактные кнопки вместо длинных ссылок на файлы в таблице, копирование значения любой ячейки по клику, копирование всего столбца кнопкой на заголовке, обмен сохранёнными фильтрами с коллегами через текстовый код и значок у Transaction ID, который показывает скрин, приложенный к транзакции в отчётах Deposit requests и Withdrawal requests (отчёт выбирается по типу тикета; у тикетов SMP M — скрин вывода с send-me-pay), а выделение номера в поле Agent wallet показывает, какому субагенту принадлежит кошелёк, по листу Payment references. На страницах отчётов requestwithdrawal и requestrefill работает только превью вложений. Каждую функцию можно включить или выключить в блоке CONFIG или через панель настроек на странице (кнопка в левом нижнем углу).
 // @match        https://th-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://my-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://managment.io/en/admin/backoffice/paymentsupport*
@@ -15,11 +15,14 @@
 // @match        https://th-managment.com/en/admin/report/requestrefill*
 // @match        https://my-managment.com/en/admin/report/requestrefill*
 // @match        https://managment.io/en/admin/report/requestrefill*
+// @match        https://send-me-pay.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
 // @connect      doc.office.lan
+// @connect      send-me-pay.com
 // @updateURL    https://raw.githubusercontent.com/partenkoEgor/Monitoring/main/scripts/th-team-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/partenkoEgor/Monitoring/main/scripts/th-team-helper.user.js
 // ==/UserScript==
@@ -476,6 +479,41 @@
       // Задержка перед запросом при наведении на значок (мс) — чтобы мышь,
       // просто проходящая по таблице, не отправляла запросы
       hoverDelay: 250,
+      // Тикеты SMP: скрин вывода лежит не в отчётах сайта, а на
+      // send-me-pay.com (страница «Корректировки ордеров», столбец «Файл
+      // подтверждения (провайдер)»). Тип тикета — поле requestTypeName
+      // списка тикетов (столбец Ticket type). Депозиты SMP пока ищутся как
+      // раньше — в отчётах сайта.
+      smp: {
+        ticketTypes: ['SMP M'],
+        origin: 'https://send-me-pay.com',
+        // Тот же запрос, что делает страница при поиске по «ID ордера
+        // клиента»: JSON-RPC order.list. externalIDs (номер транзакции из
+        // тикета) и isDeposit скрипт подставляет сам
+        apiUrl: '/api/payment/',
+        filter: {
+          order: ['created_at desc'],
+          withConfirmationDocument: true,
+          exactExternalIDs: true,
+        },
+        // Файл подтверждения: GET <documentUrl><confirmationDocumentID>
+        documentUrl: '/api/payment/v1/confirmation-documents/',
+        // Заголовки, которые сайт сам отправляет с запросами к API
+        headers: { 'x-sync-on': 'true' },
+        // Страница, которая открывается по клику, если ключа доступа нет.
+        // Номер скрипт на send-me-pay сам впишет в поле фильтра и нажмёт кнопку
+        pageUrl: '/orders-correction',
+        filterInputId: 'form_item_externalIDs',
+        applyButton: 'Применить',
+        // send-me-pay пускает только по ключу доступа (Authorization:
+        // Bearer …), который живёт на вкладке send-me-pay. Скрипт берёт его
+        // оттуда, пока вкладка открыта, и хранит в хранилище Tampermonkey —
+        // его видит только этот скрипт. Старше этого срока — не используется
+        tokenKey: 'smpToken',
+        tokenMaxAge: 12 * 60 * 60 * 1000,
+        // Сколько ждать ответа send-me-pay (мс)
+        timeout: 20000,
+      },
     },
 
     // ── Субагент по кошельку (Agent wallet) ──────────────────────────
@@ -5016,7 +5054,7 @@
     // JSON с полями формы оплаты, где имя поля зависит от платёжки, —
     // у вывода в поле file списком путей
     const FILE_RE = /WebUserDocuments\/[^\s"'<>?#\\]+\.[a-z0-9]{2,5}/gi;
-    const STATES = ['th-txs-loading', 'th-txs-ok', 'th-txs-none', 'th-txs-missing', 'th-txs-error'];
+    const STATES = ['th-txs-loading', 'th-txs-ok', 'th-txs-none', 'th-txs-missing', 'th-txs-error', 'th-txs-login'];
     const WHERE = CFG.sources.map(src => src.label).join(', ');
 
     addStyle('th-helper-txscreen-style', `
@@ -5037,6 +5075,7 @@
       .th-txs-btn.th-txs-loading { animation: th-txs-pulse .7s ease-in-out infinite alternate; }
       .th-txs-btn.th-txs-none, .th-txs-btn.th-txs-missing { color: ${T.textDim}; opacity: .9; }
       .th-txs-btn.th-txs-error { color: #DA3633; opacity: .9; }
+      .th-txs-btn.th-txs-login { color: #d97706; opacity: 1; }
       /* Подпись — псевдоэлементом: в textContent ячейки остаётся только
          номер, и копирование ячейки и столбца берёт ровно его */
       .th-txs-btn[data-note]::after {
@@ -5116,30 +5155,161 @@
 
     // Тип тикета не меняется — запоминаем на всё время страницы. Сбой
     // запроса не мешает искать скрин: тип просто остаётся неизвестным.
-    const ticketTypes = new Map();   // ticketId → Promise<'deposit'|'withdrawal'|null>
+    // Из той же строки списка — Ticket type: SMP или нет.
+    const NO_INFO = { type: null, smp: false };
+    const SMP_TYPES = CFG.smp.ticketTypes.map(t => String(t).trim().toUpperCase());
+    const ticketInfos = new Map();   // ticketId → Promise<{ type, smp }>
 
-    function ticketType(ticketId) {
-      if (!ticketId) return Promise.resolve(null);
-      if (ticketTypes.has(ticketId)) return ticketTypes.get(ticketId);
+    function ticketInfo(ticketId) {
+      if (!ticketId) return Promise.resolve(NO_INFO);
+      if (ticketInfos.has(ticketId)) return ticketInfos.get(ticketId);
       const p = postSiteJson(CFG.ticketUrl, { ...CFG.ticketForm, idTicket: ticketId })
         .then(json => {
           const rows = json && Array.isArray(json.data) ? json.data : [];
           const row = rows.find(r => String(r.idTicket) === ticketId);
-          const type = row ? CFG.ticketTypes[String(row.idTypePayment)] || null : null;
-          log('Тип тикета', ticketId, row ? row.idTypePayment : 'не найден', type);
-          return type;
+          if (!row) { log('Тип тикета', ticketId, 'не найден'); return NO_INFO; }
+          const info = {
+            type: CFG.ticketTypes[String(row.idTypePayment)] || null,
+            smp: SMP_TYPES.includes(String(row.requestTypeName == null ? '' : row.requestTypeName).trim().toUpperCase()),
+          };
+          log('Тип тикета', ticketId, row.idTypePayment, row.requestTypeName, info);
+          return info;
         })
         .catch(err => {
           log('Не удалось узнать тип тикета', ticketId, err);
-          ticketTypes.delete(ticketId);
-          return null;
+          ticketInfos.delete(ticketId);
+          return NO_INFO;
         });
-      ticketTypes.set(ticketId, p);
+      ticketInfos.set(ticketId, p);
       return p;
     }
 
+    // ── SMP: скрин вывода на send-me-pay.com ─────────────────────────
+
+    const SMP = CFG.smp;
+    const SMP_WHERE = 'send-me-pay';
+
+    // Ключ доступа, который скрипт взял со вкладки send-me-pay (см.
+    // initSmpBridge). Нет, испорчен или слишком старый — пусто
+    function smpToken() {
+      let saved = null;
+      try { saved = JSON.parse(store.get(SMP.tokenKey, '') || 'null'); } catch (err) { saved = null; }
+      if (!saved || typeof saved.token !== 'string' || !saved.token) return '';
+      if (!(Date.now() - Number(saved.at) < SMP.tokenMaxAge)) return '';
+      return saved.token;
+    }
+
+    function smpLoginError(reason) {
+      const err = new Error(reason);
+      err.smpLogin = true;
+      return err;
+    }
+
+    // Запрос к send-me-pay — через GM_xmlhttpRequest: сайт на другом домене,
+    // обычный fetch туда не пустит. Ключ просрочен (401/403) — забываем его
+    function smpRequest(method, path, body, binary) {
+      return new Promise((resolve, reject) => {
+        const token = smpToken();
+        if (!token) { reject(smpLoginError('нет ключа доступа send-me-pay')); return; }
+        if (typeof GM_xmlhttpRequest !== 'function') { reject(new Error('Tampermonkey не дал сделать запрос к send-me-pay')); return; }
+        const headers = { 'Accept': 'application/json, text/plain, */*', ...SMP.headers, 'Authorization': 'Bearer ' + token };
+        if (body) headers['Content-Type'] = 'application/json';
+        GM_xmlhttpRequest({
+          method,
+          url: SMP.origin + path,
+          headers,
+          data: body ? JSON.stringify(body) : undefined,
+          responseType: binary ? 'arraybuffer' : undefined,
+          timeout: SMP.timeout,
+          onload: r => {
+            if (r.status === 401 || r.status === 403) {
+              store.set(SMP.tokenKey, '');
+              reject(smpLoginError('ключ доступа send-me-pay устарел'));
+              return;
+            }
+            if (r.status < 200 || r.status >= 300) { reject(new Error(`send-me-pay ответил ${r.status}`)); return; }
+            resolve(r);
+          },
+          onerror: () => reject(new Error('нет связи с send-me-pay')),
+          ontimeout: () => reject(new Error('send-me-pay не ответил вовремя')),
+        });
+      });
+    }
+
+    const SMP_EXT = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/bmp': 'bmp', 'application/pdf': 'pdf' };
+
+    function smpExt(name, type) {
+      const m = /\.([a-z0-9]{2,5})$/i.exec(name || '');
+      return m ? m[1].toLowerCase() : (SMP_EXT[String(type || '').toLowerCase()] || 'bin');
+    }
+
+    // Файл не открыть простой ссылкой — нужен ключ доступа, поэтому скачиваем
+    // его и отдаём превью blob-ссылку. В конце — «#<номер>.<расширение>»:
+    // браузер эту часть при загрузке не учитывает, а превью по ней узнаёт,
+    // что это картинка
+    const smpFiles = new Map();   // confirmationDocumentID → Promise<ссылка>
+
+    function smpDocumentUrl(doc) {
+      if (smpFiles.has(doc.id)) return smpFiles.get(doc.id);
+      const p = smpRequest('GET', SMP.documentUrl + encodeURIComponent(doc.id), null, true).then(r => {
+        const headerType = /^content-type:\s*([^;\r\n]+)/im.exec(r.responseHeaders || '');
+        const type = doc.contentType || (headerType && headerType[1].trim()) || 'image/jpeg';
+        const url = URL.createObjectURL(new Blob([r.response], { type }));
+        return `${url}#${doc.id}.${smpExt(doc.name, type)}`;
+      });
+      smpFiles.set(doc.id, p);
+      p.catch(() => smpFiles.delete(doc.id));
+      return p;
+    }
+
+    async function findSmpTransaction(txId) {
+      try {
+        const body = [{
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'order.list',
+          params: { limit: 10, offset: 0, filter: { ...SMP.filter, isDeposit: false, externalIDs: [txId] } },
+        }];
+        const r = await smpRequest('POST', SMP.apiUrl, body, false);
+        let json;
+        try { json = JSON.parse(r.responseText); } catch (err) {
+          // Вместо JSON — страница входа: ключ уже не принимают
+          throw smpLoginError('send-me-pay ответил не данными');
+        }
+        const item = Array.isArray(json) ? json[0] : json;
+        if (item && item.error) throw new Error(`send-me-pay: ${item.error.message || 'ошибка'}`);
+        const orders = item && item.result && Array.isArray(item.result.orders) ? item.result.orders : null;
+        if (!orders) throw new Error('неожиданный ответ send-me-pay');
+        const mine = orders.filter(o => String(o && o.externalID) === txId);
+        if (!mine.length) return { state: 'missing', where: SMP_WHERE, smp: true };
+        const docs = [];
+        mine.forEach(o => {
+          const d = o.confirmationDocument || {};
+          const id = String(o.confirmationDocumentID || d.id || '');
+          if (id && !docs.some(x => x.id === id)) docs.push({ id, name: d.name || d.filename || '', contentType: d.contentType || '' });
+        });
+        log('SMP: ордер', txId, 'файлов подтверждения:', docs.length);
+        if (!docs.length) return { state: 'none', source: SMP_WHERE, smp: true };
+        const files = await Promise.all(docs.map(smpDocumentUrl));
+        return { state: 'ok', files, source: SMP_WHERE, smp: true };
+      } catch (err) {
+        if (err.smpLogin) return { state: 'login', message: err.message, smp: true };
+        throw err;
+      }
+    }
+
+    // Ключа нет — открываем «Корректировки ордеров»: номер в конце адреса
+    // скрипт на send-me-pay сам впишет в фильтр «ID ордера клиента», а на
+    // всякий случай номер ещё и в буфере обмена
+    function openSmpPage(txId) {
+      copyText(txId);
+      window.open(`${SMP.origin}${SMP.pageUrl}#th-external-id=${encodeURIComponent(txId)}`, '_blank', 'noopener');
+    }
+
     async function findTransaction(txId, ticketId) {
-      const type = await ticketType(ticketId);
+      const info = await ticketInfo(ticketId);
+      if (info.smp && info.type === 'withdrawal') return findSmpTransaction(txId);
+      const type = info.type;
       const sources = type ? CFG.sources.filter(src => src.type === type) : CFG.sources;
       const where = sources.map(src => src.label).join(', ');
       for (const src of sources) {
@@ -5195,7 +5365,9 @@
         })
         .then(res => {
           pending.delete(key);
-          if (res.state !== 'error') results.set(key, { at: Date.now(), res });
+          // Ошибку и «нет ключа» не запоминаем: после входа в send-me-pay
+          // следующее наведение должно спросить заново
+          if (res.state !== 'error' && res.state !== 'login') results.set(key, { at: Date.now(), res });
           else results.delete(key);
           return res;
         });
@@ -5228,6 +5400,12 @@
         btn.title = isFeatureEnabled('filePreview')
           ? ''
           : `Открыть скрин транзакции${res.files.length > 1 ? ` (файлов: ${res.files.length})` : ''}`;
+      } else if (res.state === 'login') {
+        btn.classList.add('th-txs-login');
+        btn.dataset.note = 'войти в SMP';
+        btn.title = `Скрин этого вывода лежит на send-me-pay, а ${res.message}. `
+          + 'Откройте send-me-pay и войдите — скрипт возьмёт ключ с вкладки, и следующее наведение покажет скрин. '
+          + 'Клик откроет «Корректировки ордеров» с этим номером (он же скопирован в буфер)';
       } else if (res.state === 'none') {
         btn.classList.add('th-txs-none');
         btn.dataset.note = 'нет файла';
@@ -5284,7 +5462,15 @@
         window.open(known.files[0], '_blank', 'noopener');
         return;
       }
-      check(btn).then(res => showIfHovered(btn, key, res));
+      // Только что показали «войти в SMP» — клик открывает send-me-pay
+      if (btn.classList.contains('th-txs-login')) {
+        openSmpPage(btn.dataset.txId);
+        return;
+      }
+      check(btn).then(res => {
+        if (res.state === 'login') openSmpPage(btn.dataset.txId);
+        else showIfHovered(btn, key, res);
+      });
     }
 
     function makeButton() {
@@ -5373,6 +5559,132 @@
     new MutationObserver(processAll).observe(document.body, { childList: true, subtree: true });
 
     log('Скрин транзакции по Transaction ID включён');
+  }
+
+  // ==================================================================
+  // 13а. SEND-ME-PAY: КЛЮЧ ДОСТУПА ДЛЯ СКРИНА SMP И ФИЛЬТР ПО НОМЕРУ
+  // ==================================================================
+
+  function isSmpPage() {
+    try {
+      return window.location.hostname === new URL(CONFIG.txScreen.smp.origin).hostname;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  // Работает на вкладке send-me-pay, только если включён «Скрин транзакции».
+  // send-me-pay пускает к API по ключу доступа (Authorization: Bearer
+  // ory_at_…), и этот ключ есть только у его вкладки. Скрипт берёт ключ —
+  // из хранилища сайта или из заголовков его собственных запросов — и
+  // кладёт в хранилище Tampermonkey, откуда его читает значок скрина на
+  // th-managment. Сайт сам обновляет ключ, скрипт подхватывает новый.
+  // Сами запросы сайта не меняются, ключ никуда, кроме send-me-pay, не уходит.
+  function initSmpBridge() {
+    const SMP = CONFIG.txScreen.smp;
+    const TOKEN_RE = /ory_at_[A-Za-z0-9_\-.~+/]+=*/;
+    let last = '';
+    try { last = (JSON.parse(store.get(SMP.tokenKey, '') || 'null') || {}).token || ''; } catch (err) { last = ''; }
+    let lastSavedAt = 0;
+    let headerSeen = false;
+
+    function save(token, from) {
+      if (!token) return;
+      // Тот же ключ — только обновляем отметку времени, и не чаще раза в минуту
+      if (token === last && Date.now() - lastSavedAt < 60000) return;
+      last = token;
+      lastSavedAt = Date.now();
+      store.set(SMP.tokenKey, JSON.stringify({ token, at: lastSavedAt }));
+      log('send-me-pay: ключ доступа сохранён —', from);
+    }
+
+    function onHeader(value) {
+      const m = /^\s*Bearer\s+(\S+)/i.exec(String(value || ''));
+      if (!m) return;
+      headerSeen = true;
+      save(m[1], 'запрос сайта');
+    }
+
+    // Ключ, который сайт держит в localStorage / sessionStorage, — по виду
+    // ory_at_…; название записи не важно
+    function scanStorage() {
+      [pageWindow.localStorage, pageWindow.sessionStorage].some(st => {
+        try {
+          for (let i = 0; i < st.length; i++) {
+            const m = TOKEN_RE.exec(st.getItem(st.key(i)) || '');
+            if (m) { save(m[0], 'хранилище сайта'); return true; }
+          }
+        } catch (err) { /* хранилище недоступно */ }
+        return false;
+      });
+    }
+
+    // Ключ из заголовка запросов сайта к своему API: читаем Authorization,
+    // запрос уходит как был
+    function hookRequests() {
+      try {
+        const proto = pageWindow.XMLHttpRequest && pageWindow.XMLHttpRequest.prototype;
+        const orig = proto && proto.setRequestHeader;
+        if (orig && !orig.__thSmp) {
+          const wrapped = function (name, value) {
+            try { if (/^authorization$/i.test(name)) onHeader(value); } catch (err) { /* не мешаем запросу */ }
+            return orig.apply(this, arguments);
+          };
+          wrapped.__thSmp = true;
+          proto.setRequestHeader = wrapped;
+        }
+      } catch (err) { log('send-me-pay: не удалось подключиться к XHR', err); }
+      try {
+        const origFetch = pageWindow.fetch;
+        if (origFetch && !origFetch.__thSmp) {
+          const wrappedFetch = function (input, init) {
+            try {
+              const h = (init && init.headers) || (input && input.headers);
+              const v = h && (typeof h.get === 'function' ? h.get('authorization') : (h.Authorization || h.authorization));
+              if (v) onHeader(v);
+            } catch (err) { /* не мешаем запросу */ }
+            return origFetch.apply(this, arguments);
+          };
+          wrappedFetch.__thSmp = true;
+          pageWindow.fetch = wrappedFetch;
+        }
+      } catch (err) { log('send-me-pay: не удалось подключиться к fetch', err); }
+    }
+
+    // Страницу открыл значок «войти в SMP»: #th-external-id=<номер> —
+    // вписываем номер в фильтр «ID ордера клиента» и нажимаем «Применить»
+    function autoFilter() {
+      const m = /[#&]th-external-id=(\d{3,30})/.exec(window.location.hash);
+      if (!m) return;
+      const id = m[1];
+      const started = Date.now();
+      const timer = setInterval(() => {
+        const input = document.getElementById(SMP.filterInputId);
+        if (!input) {
+          if (Date.now() - started > 30000) clearInterval(timer);
+          return;
+        }
+        clearInterval(timer);
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, id);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        setTimeout(() => {
+          const apply = Array.from(document.querySelectorAll('button'))
+            .find(b => b.textContent.trim() === SMP.applyButton);
+          if (apply) apply.click();
+          try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch (err) { /* адрес не меняем */ }
+          log('send-me-pay: фильтр по номеру', id, apply ? 'применён' : '— кнопка не найдена');
+        }, 300);
+      }, 300);
+    }
+
+    scanStorage();
+    hookRequests();
+    // Пока ключ не пришёл в заголовке, заглядываем в хранилище сайта раз в минуту
+    setInterval(() => { if (!headerSeen) scanStorage(); }, 60000);
+    autoFilter();
+    log('send-me-pay: помощник для скрина SMP включён');
   }
 
   // ==================================================================
@@ -6381,6 +6693,12 @@
   // ==================================================================
 
   function start() {
+    // На send-me-pay.com — только помощник для скрина SMP: функции списка
+    // тикетов там не нужны
+    if (isSmpPage()) {
+      if (isFeatureEnabled('txScreen')) initSmpBridge();
+      return;
+    }
     initSettingsPanel();
     if (shouldRun('filePreview')) initFilePreview();
     if (shouldRun('prevStatus')) initPrevStatus();
