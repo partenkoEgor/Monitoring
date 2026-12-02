@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         TH Management — Team Helper
 // @namespace    th-management-team-helper
-// @version      1.47
-// @description  Четырнадцать помощников в одном скрипте: превью вложений при наведении с полноэкранным просмотром (поворот на 90° и масштабирование колесом мыши), тултип на статусе тикета (для закрытых — предыдущий статус и кто его выставил, для In progress и In progress (M) — у кого в работе; с именем и отделом из справочника админов), поиск лимитов по странице Confluence при выделении текста, справочник админов (имя и отдел по логину) в окне истории тикета, автоподстановка своего Reddy ID в модалку экспорта файла, автоподстановка диапазона дат в фильтр, кнопка «Данные тикета» в форме редактирования и в каждой строке таблицы, которая копирует собранные поля и опциональный шаблон комментария в буфер обмена, кнопка «Добавить шаблонный комментарий» над Comment (internal) с готовыми текстами по статусу тикета, компактные кнопки вместо длинных ссылок на файлы в таблице, копирование значения любой ячейки по клику, копирование всего столбца кнопкой на заголовке, обмен сохранёнными фильтрами с коллегами через текстовый код и значок у Transaction ID, который показывает скрин, приложенный к транзакции в отчётах Deposit requests и Withdrawal requests (отчёт выбирается по типу тикета; у тикетов SMP M — скрин вывода с send-me-pay), а выделение номера в поле Agent wallet показывает, какому субагенту принадлежит кошелёк, по листу Payment references. На страницах отчётов requestwithdrawal и requestrefill работает только превью вложений. Каждую функцию можно включить или выключить в блоке CONFIG или через панель настроек на странице (кнопка в левом нижнем углу).
+// @version      1.48
+// @description  Четырнадцать помощников в одном скрипте: превью вложений при наведении с полноэкранным просмотром (поворот на 90° и масштабирование колесом мыши), тултип на статусе тикета (для закрытых — предыдущий статус и кто его выставил, для In progress и In progress (M) — у кого в работе; с именем и отделом из справочника админов), поиск лимитов по странице Confluence при выделении текста, справочник админов (имя и отдел по логину) в окне истории тикета, автоподстановка своего Reddy ID в модалку экспорта файла, автоподстановка диапазона дат в фильтр, кнопка «Данные тикета» в форме редактирования и в каждой строке таблицы, которая копирует собранные поля и опциональный шаблон комментария в буфер обмена, кнопка «Добавить шаблонный комментарий» над Comment (internal) с готовыми текстами по статусу тикета, компактные кнопки вместо длинных ссылок на файлы в таблице, копирование значения любой ячейки по клику, копирование всего столбца кнопкой на заголовке, обмен сохранёнными фильтрами с коллегами через текстовый код и значок у Transaction ID, который показывает скрин, приложенный к транзакции в отчётах Deposit requests и Withdrawal requests (отчёт выбирается по типу тикета; у тикетов SMP M — скрин вывода с send-me-pay), а выделение номера в поле Agent wallet показывает, какому субагенту принадлежит кошелёк, по листу Payment references (у тикетов SMP M — какому провайдеру на send-me-pay). На страницах отчётов requestwithdrawal и requestrefill работает только превью вложений. Каждую функцию можно включить или выключить в блоке CONFIG или через панель настроек на странице (кнопка в левом нижнем углу).
 // @match        https://th-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://my-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://managment.io/en/admin/backoffice/paymentsupport*
@@ -71,7 +71,8 @@
       // и Withdrawal requests
       txScreen: true,
       // Выделил кошелёк в поле Agent wallet — окно с субагентом, которому
-      // он принадлежит, по листу Payment references
+      // он принадлежит, по листу Payment references (у тикетов SMP M —
+      // с провайдером по «Поиску по реквизитам» на send-me-pay)
       walletLookup: true,
     },
 
@@ -479,18 +480,14 @@
       // Задержка перед запросом при наведении на значок (мс) — чтобы мышь,
       // просто проходящая по таблице, не отправляла запросы
       hoverDelay: 250,
-      // Тикеты SMP: скрин вывода лежит не в отчётах сайта, а на
+      // Тикеты SMP M: скрин вывода лежит не в отчётах сайта, а на
       // send-me-pay.com (страница «Корректировки ордеров», столбец «Файл
-      // подтверждения (провайдер)»). Тип тикета — поле requestTypeName
-      // списка тикетов (столбец Ticket type). Депозиты SMP пока ищутся как
-      // раньше — в отчётах сайта.
+      // подтверждения (провайдер)»). Подключение к send-me-pay — раздел smp
+      // ниже. Депозиты SMP пока ищутся как раньше — в отчётах сайта.
       smp: {
-        ticketTypes: ['SMP M'],
-        origin: 'https://send-me-pay.com',
         // Тот же запрос, что делает страница при поиске по «ID ордера
         // клиента»: JSON-RPC order.list. externalIDs (номер транзакции из
         // тикета) и isDeposit скрипт подставляет сам
-        apiUrl: '/api/payment/',
         filter: {
           order: ['created_at desc'],
           withConfirmationDocument: true,
@@ -498,22 +495,33 @@
         },
         // Файл подтверждения: GET <documentUrl><confirmationDocumentID>
         documentUrl: '/api/payment/v1/confirmation-documents/',
-        // Заголовки, которые сайт сам отправляет с запросами к API
-        headers: { 'x-sync-on': 'true' },
         // Страница, которая открывается по клику, если ключа доступа нет.
         // Номер скрипт на send-me-pay сам впишет в поле фильтра и нажмёт кнопку
         pageUrl: '/orders-correction',
         filterInputId: 'form_item_externalIDs',
         applyButton: 'Применить',
-        // send-me-pay пускает только по ключу доступа (Authorization:
-        // Bearer …), который живёт на вкладке send-me-pay. Скрипт берёт его
-        // оттуда, пока вкладка открыта, и хранит в хранилище Tampermonkey —
-        // его видит только этот скрипт. Старше этого срока — не используется
-        tokenKey: 'smpToken',
-        tokenMaxAge: 12 * 60 * 60 * 1000,
-        // Сколько ждать ответа send-me-pay (мс)
-        timeout: 20000,
       },
+    },
+
+    // ── send-me-pay.com: тикеты SMP M ─────────────────────────────────
+    // Общее для «Скрина транзакции» и «Субагента по кошельку»: по тикетам
+    // SMP M данные лежат не на сайте, а на send-me-pay.com
+    smp: {
+      // Тип тикета — поле requestTypeName списка тикетов (столбец Ticket type)
+      ticketTypes: ['SMP M'],
+      origin: 'https://send-me-pay.com',
+      // API — JSON-RPC: POST с телом [{jsonrpc, id, method, params}]
+      apiUrl: '/api/payment/',
+      // Заголовки, которые сайт сам отправляет с запросами к API
+      headers: { 'x-sync-on': 'true' },
+      // send-me-pay пускает только по ключу доступа (Authorization:
+      // Bearer …), который живёт на вкладке send-me-pay. Скрипт берёт его
+      // оттуда, пока вкладка открыта, и хранит в хранилище Tampermonkey —
+      // его видит только этот скрипт. Старше этого срока — не используется
+      tokenKey: 'smpToken',
+      tokenMaxAge: 12 * 60 * 60 * 1000,
+      // Сколько ждать ответа send-me-pay (мс)
+      timeout: 20000,
     },
 
     // ── Субагент по кошельку (Agent wallet) ──────────────────────────
@@ -545,6 +553,38 @@
       dateColumn: 'max_dt',
       // Реквизиты — строка JSON, показывается «поле — значение»
       detailsColumn: 'details',
+      // Где искать кошелёк, решает тип тикета: SMP M — на send-me-pay,
+      // остальные — в Payment references. Тип берётся из столбца Ticket type
+      // той же строки таблицы, а если его нет — по номеру тикета (столбец
+      // Ticket ID или заголовок формы «Change ticket no.…») из списка
+      // тикетов. Тип узнать не удалось — ищем и там, и там
+      ticketTypeColumn: 'Ticket type',
+      ticketIdColumn: 'Ticket ID',
+      // Тикеты SMP M: кошелёк — реквизит провайдера на send-me-pay.com.
+      // Запрос тот же, что делает страница «Поиск по реквизитам» с
+      // заполненным «Номер счета»: JSON-RPC subject.searchByValue. Номер
+      // скрипт подставляет сам. Подключение — раздел smp выше
+      smp: {
+        method: 'subject.searchByValue',
+        // Поле реквизита с номером счёта
+        valueKey: 'current_number',
+        // Клиент — обязательный фильтр страницы; у наших тикетов всегда webDefault
+        clientIDs: ['1634136170319257600'],
+        options: {
+          withAgent: true, withAuthor: true, withClient: true,
+          withMethod: true, withClientMethod: true,
+          order: ['created_at desc'],
+          // Как «Показывать удаленные»: по старому тикету реквизит мог
+          // быть уже удалён — его тоже показываем, с пометкой
+          unscoped: true,
+        },
+        limit: 50,
+        // Страница для ссылки «открыть на send-me-pay»: номер скрипт на
+        // send-me-pay сам впишет в поле и нажмёт кнопку
+        pageUrl: '/requisite',
+        filterLabel: 'Номер счета',
+        applyButton: 'Применить',
+      },
       // Сколько помнить ответ по кошельку (мс)
       cacheTtl: 5 * 60 * 1000,
       // Ширина окна (px)
@@ -5035,6 +5075,119 @@
   }
 
   // ==================================================================
+  // ТИП ТИКЕТА И SEND-ME-PAY — ОБЩЕЕ ДЛЯ СКРИНА ТРАНЗАКЦИИ И КОШЕЛЬКА
+  // ==================================================================
+
+  // Тип тикета (депозит или вывод, SMP или нет) — поля idTypePayment и
+  // requestTypeName списка тикетов. Тип не меняется — запоминаем на всё
+  // время страницы. Запрос тот же, что делает страница тикетов при поиске
+  // по Ticket ID (CONFIG.txScreen.ticketUrl). Сбой запроса не мешает:
+  // тип просто остаётся неизвестным (known: false).
+  const NO_TICKET_INFO = { type: null, smp: false, known: false };
+  const ticketInfos = new Map();   // ticketId → Promise<{ type, smp, known }>
+
+  function isSmpTicketType(text) {
+    const t = String(text == null ? '' : text).replace(/\s+/g, ' ').trim().toUpperCase();
+    return !!t && CONFIG.smp.ticketTypes.some(x => String(x).trim().toUpperCase() === t);
+  }
+
+  function ticketInfo(ticketId) {
+    if (!ticketId) return Promise.resolve(NO_TICKET_INFO);
+    if (ticketInfos.has(ticketId)) return ticketInfos.get(ticketId);
+    const CFG = CONFIG.txScreen;
+    const p = postSiteJson(CFG.ticketUrl, { ...CFG.ticketForm, idTicket: ticketId })
+      .then(json => {
+        const rows = json && Array.isArray(json.data) ? json.data : [];
+        const row = rows.find(r => String(r.idTicket) === ticketId);
+        if (!row) { log('Тип тикета', ticketId, 'не найден'); return NO_TICKET_INFO; }
+        const info = {
+          type: CFG.ticketTypes[String(row.idTypePayment)] || null,
+          smp: isSmpTicketType(row.requestTypeName),
+          known: true,
+        };
+        log('Тип тикета', ticketId, row.idTypePayment, row.requestTypeName, info);
+        return info;
+      })
+      .catch(err => {
+        log('Не удалось узнать тип тикета', ticketId, err);
+        ticketInfos.delete(ticketId);
+        return NO_TICKET_INFO;
+      });
+    ticketInfos.set(ticketId, p);
+    return p;
+  }
+
+  // Ключ доступа, который скрипт взял со вкладки send-me-pay (см.
+  // initSmpBridge). Нет, испорчен или слишком старый — пусто
+  function smpToken() {
+    const SMP = CONFIG.smp;
+    let saved = null;
+    try { saved = JSON.parse(store.get(SMP.tokenKey, '') || 'null'); } catch (err) { saved = null; }
+    if (!saved || typeof saved.token !== 'string' || !saved.token) return '';
+    if (!(Date.now() - Number(saved.at) < SMP.tokenMaxAge)) return '';
+    return saved.token;
+  }
+
+  // «Нужно войти в send-me-pay»: ключа нет или его больше не принимают
+  function smpLoginError(reason) {
+    const err = new Error(reason);
+    err.smpLogin = true;
+    return err;
+  }
+
+  // Запрос к send-me-pay — через GM_xmlhttpRequest: сайт на другом домене,
+  // обычный fetch туда не пустит. Ключ просрочен (401/403) — забываем его
+  function smpRequest(method, path, body, binary) {
+    const SMP = CONFIG.smp;
+    return new Promise((resolve, reject) => {
+      const token = smpToken();
+      if (!token) { reject(smpLoginError('нет ключа доступа send-me-pay')); return; }
+      if (typeof GM_xmlhttpRequest !== 'function') { reject(new Error('Tampermonkey не дал сделать запрос к send-me-pay')); return; }
+      const headers = { 'Accept': 'application/json, text/plain, */*', ...SMP.headers, 'Authorization': 'Bearer ' + token };
+      if (body) headers['Content-Type'] = 'application/json';
+      GM_xmlhttpRequest({
+        method,
+        url: SMP.origin + path,
+        headers,
+        data: body ? JSON.stringify(body) : undefined,
+        responseType: binary ? 'arraybuffer' : undefined,
+        timeout: SMP.timeout,
+        onload: r => {
+          if (r.status === 401 || r.status === 403) {
+            store.set(SMP.tokenKey, '');
+            reject(smpLoginError('ключ доступа send-me-pay устарел'));
+            return;
+          }
+          if (r.status < 200 || r.status >= 300) { reject(new Error(`send-me-pay ответил ${r.status}`)); return; }
+          resolve(r);
+        },
+        onerror: () => reject(new Error('нет связи с send-me-pay')),
+        ontimeout: () => reject(new Error('send-me-pay не ответил вовремя')),
+      });
+    });
+  }
+
+  // Вызов API send-me-pay (JSON-RPC) — возвращает result ответа
+  async function smpRpc(method, params) {
+    const r = await smpRequest('POST', CONFIG.smp.apiUrl, [{ jsonrpc: '2.0', id: 1, method, params }], false);
+    let json;
+    try { json = JSON.parse(r.responseText); } catch (err) {
+      // Вместо JSON — страница входа: ключ уже не принимают
+      throw smpLoginError('send-me-pay ответил не данными');
+    }
+    const item = Array.isArray(json) ? json[0] : json;
+    if (item && item.error) throw new Error(`send-me-pay: ${item.error.message || 'ошибка'}`);
+    if (!item || !item.result || typeof item.result !== 'object') throw new Error('неожиданный ответ send-me-pay');
+    return item.result;
+  }
+
+  // Страница send-me-pay с номером после #: скрипт на send-me-pay сам
+  // впишет его в фильтр и нажмёт «Применить» (см. initSmpBridge)
+  function smpPageUrl(path, key, value) {
+    return `${CONFIG.smp.origin}${path}#${key}=${encodeURIComponent(value)}`;
+  }
+
+  // ==================================================================
   // 13. СКРИН ТРАНЗАКЦИИ ПО TRANSACTION ID
   // ==================================================================
 
@@ -5151,90 +5304,10 @@
       return '/admin/amazon/?' + parts.join('&');
     }
 
-    // ── Тип тикета: депозит или вывод ────────────────────────────────
-
-    // Тип тикета не меняется — запоминаем на всё время страницы. Сбой
-    // запроса не мешает искать скрин: тип просто остаётся неизвестным.
-    // Из той же строки списка — Ticket type: SMP или нет.
-    const NO_INFO = { type: null, smp: false };
-    const SMP_TYPES = CFG.smp.ticketTypes.map(t => String(t).trim().toUpperCase());
-    const ticketInfos = new Map();   // ticketId → Promise<{ type, smp }>
-
-    function ticketInfo(ticketId) {
-      if (!ticketId) return Promise.resolve(NO_INFO);
-      if (ticketInfos.has(ticketId)) return ticketInfos.get(ticketId);
-      const p = postSiteJson(CFG.ticketUrl, { ...CFG.ticketForm, idTicket: ticketId })
-        .then(json => {
-          const rows = json && Array.isArray(json.data) ? json.data : [];
-          const row = rows.find(r => String(r.idTicket) === ticketId);
-          if (!row) { log('Тип тикета', ticketId, 'не найден'); return NO_INFO; }
-          const info = {
-            type: CFG.ticketTypes[String(row.idTypePayment)] || null,
-            smp: SMP_TYPES.includes(String(row.requestTypeName == null ? '' : row.requestTypeName).trim().toUpperCase()),
-          };
-          log('Тип тикета', ticketId, row.idTypePayment, row.requestTypeName, info);
-          return info;
-        })
-        .catch(err => {
-          log('Не удалось узнать тип тикета', ticketId, err);
-          ticketInfos.delete(ticketId);
-          return NO_INFO;
-        });
-      ticketInfos.set(ticketId, p);
-      return p;
-    }
-
     // ── SMP: скрин вывода на send-me-pay.com ─────────────────────────
 
     const SMP = CFG.smp;
     const SMP_WHERE = 'send-me-pay';
-
-    // Ключ доступа, который скрипт взял со вкладки send-me-pay (см.
-    // initSmpBridge). Нет, испорчен или слишком старый — пусто
-    function smpToken() {
-      let saved = null;
-      try { saved = JSON.parse(store.get(SMP.tokenKey, '') || 'null'); } catch (err) { saved = null; }
-      if (!saved || typeof saved.token !== 'string' || !saved.token) return '';
-      if (!(Date.now() - Number(saved.at) < SMP.tokenMaxAge)) return '';
-      return saved.token;
-    }
-
-    function smpLoginError(reason) {
-      const err = new Error(reason);
-      err.smpLogin = true;
-      return err;
-    }
-
-    // Запрос к send-me-pay — через GM_xmlhttpRequest: сайт на другом домене,
-    // обычный fetch туда не пустит. Ключ просрочен (401/403) — забываем его
-    function smpRequest(method, path, body, binary) {
-      return new Promise((resolve, reject) => {
-        const token = smpToken();
-        if (!token) { reject(smpLoginError('нет ключа доступа send-me-pay')); return; }
-        if (typeof GM_xmlhttpRequest !== 'function') { reject(new Error('Tampermonkey не дал сделать запрос к send-me-pay')); return; }
-        const headers = { 'Accept': 'application/json, text/plain, */*', ...SMP.headers, 'Authorization': 'Bearer ' + token };
-        if (body) headers['Content-Type'] = 'application/json';
-        GM_xmlhttpRequest({
-          method,
-          url: SMP.origin + path,
-          headers,
-          data: body ? JSON.stringify(body) : undefined,
-          responseType: binary ? 'arraybuffer' : undefined,
-          timeout: SMP.timeout,
-          onload: r => {
-            if (r.status === 401 || r.status === 403) {
-              store.set(SMP.tokenKey, '');
-              reject(smpLoginError('ключ доступа send-me-pay устарел'));
-              return;
-            }
-            if (r.status < 200 || r.status >= 300) { reject(new Error(`send-me-pay ответил ${r.status}`)); return; }
-            resolve(r);
-          },
-          onerror: () => reject(new Error('нет связи с send-me-pay')),
-          ontimeout: () => reject(new Error('send-me-pay не ответил вовремя')),
-        });
-      });
-    }
 
     const SMP_EXT = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/bmp': 'bmp', 'application/pdf': 'pdf' };
 
@@ -5264,21 +5337,10 @@
 
     async function findSmpTransaction(txId) {
       try {
-        const body = [{
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'order.list',
-          params: { limit: 10, offset: 0, filter: { ...SMP.filter, isDeposit: false, externalIDs: [txId] } },
-        }];
-        const r = await smpRequest('POST', SMP.apiUrl, body, false);
-        let json;
-        try { json = JSON.parse(r.responseText); } catch (err) {
-          // Вместо JSON — страница входа: ключ уже не принимают
-          throw smpLoginError('send-me-pay ответил не данными');
-        }
-        const item = Array.isArray(json) ? json[0] : json;
-        if (item && item.error) throw new Error(`send-me-pay: ${item.error.message || 'ошибка'}`);
-        const orders = item && item.result && Array.isArray(item.result.orders) ? item.result.orders : null;
+        const result = await smpRpc('order.list', {
+          limit: 10, offset: 0, filter: { ...SMP.filter, isDeposit: false, externalIDs: [txId] },
+        });
+        const orders = Array.isArray(result.orders) ? result.orders : null;
         if (!orders) throw new Error('неожиданный ответ send-me-pay');
         const mine = orders.filter(o => String(o && o.externalID) === txId);
         if (!mine.length) return { state: 'missing', where: SMP_WHERE, smp: true };
@@ -5303,7 +5365,7 @@
     // всякий случай номер ещё и в буфере обмена
     function openSmpPage(txId) {
       copyText(txId);
-      window.open(`${SMP.origin}${SMP.pageUrl}#th-external-id=${encodeURIComponent(txId)}`, '_blank', 'noopener');
+      window.open(smpPageUrl(SMP.pageUrl, 'th-external-id', txId), '_blank', 'noopener');
     }
 
     async function findTransaction(txId, ticketId) {
@@ -5562,26 +5624,27 @@
   }
 
   // ==================================================================
-  // 13а. SEND-ME-PAY: КЛЮЧ ДОСТУПА ДЛЯ СКРИНА SMP И ФИЛЬТР ПО НОМЕРУ
+  // 13а. SEND-ME-PAY: КЛЮЧ ДОСТУПА ДЛЯ ТИКЕТОВ SMP И ФИЛЬТР ПО НОМЕРУ
   // ==================================================================
 
   function isSmpPage() {
     try {
-      return window.location.hostname === new URL(CONFIG.txScreen.smp.origin).hostname;
+      return window.location.hostname === new URL(CONFIG.smp.origin).hostname;
     } catch (err) {
       return false;
     }
   }
 
-  // Работает на вкладке send-me-pay, только если включён «Скрин транзакции».
-  // send-me-pay пускает к API по ключу доступа (Authorization: Bearer
-  // ory_at_…), и этот ключ есть только у его вкладки. Скрипт берёт ключ —
-  // из хранилища сайта или из заголовков его собственных запросов — и
-  // кладёт в хранилище Tampermonkey, откуда его читает значок скрина на
-  // th-managment. Сайт сам обновляет ключ, скрипт подхватывает новый.
+  // Работает на вкладке send-me-pay, если включён «Скрин транзакции» или
+  // «Субагент по кошельку». send-me-pay пускает к API по ключу доступа
+  // (Authorization: Bearer ory_at_…), и этот ключ есть только у его
+  // вкладки. Скрипт берёт ключ — из хранилища сайта или из заголовков его
+  // собственных запросов — и кладёт в хранилище Tampermonkey, откуда его
+  // читают значок скрина и окно кошелька на th-managment. Сайт сам
+  // обновляет ключ, скрипт подхватывает новый.
   // Сами запросы сайта не меняются, ключ никуда, кроме send-me-pay, не уходит.
   function initSmpBridge() {
-    const SMP = CONFIG.txScreen.smp;
+    const SMP = CONFIG.smp;
     const TOKEN_RE = /ory_at_[A-Za-z0-9_\-.~+/]+=*/;
     let last = '';
     try { last = (JSON.parse(store.get(SMP.tokenKey, '') || 'null') || {}).token || ''; } catch (err) { last = ''; }
@@ -5651,30 +5714,65 @@
       } catch (err) { log('send-me-pay: не удалось подключиться к fetch', err); }
     }
 
-    // Страницу открыл значок «войти в SMP»: #th-external-id=<номер> —
-    // вписываем номер в фильтр «ID ордера клиента» и нажимаем «Применить»
+    // Страницу открыл Team Helper: после # в адресе — что вписать в фильтр
+    //   th-external-id — «Корректировки ордеров», поле «ID ордера клиента»
+    //                    (значок скрина без ключа доступа)
+    //   th-requisite   — «Поиск по реквизитам», поле «Номер счета»
+    //                    (окно кошелька без ключа доступа)
+    // Вписываем номер, нажимаем «Применить» и убираем его из адреса
+    const FILTERS = [
+      {
+        key: 'th-external-id',
+        valid: /^\d{3,30}$/,
+        input: () => document.getElementById(CONFIG.txScreen.smp.filterInputId),
+        apply: CONFIG.txScreen.smp.applyButton,
+      },
+      {
+        key: 'th-requisite',
+        // Номер счёта бывает и с пробелами (IBAN)
+        valid: /^\S.{1,62}\S$/,
+        input: () => inputByLabel(CONFIG.walletLookup.smp.filterLabel),
+        apply: CONFIG.walletLookup.smp.applyButton,
+      },
+    ];
+
+    // Поле формы фильтра по подписи над ним (у «Номер счета» нет id)
+    function inputByLabel(label) {
+      const want = label.replace(/\s+/g, ' ').trim().toLowerCase();
+      for (const item of document.querySelectorAll('.ant-form-item')) {
+        const l = item.querySelector('.ant-form-item-label label');
+        if (l && l.textContent.replace(/\s+/g, ' ').trim().toLowerCase() === want) {
+          return item.querySelector('input.ant-input, input[type="text"], input:not([type])');
+        }
+      }
+      return null;
+    }
+
     function autoFilter() {
-      const m = /[#&]th-external-id=(\d{3,30})/.exec(window.location.hash);
-      if (!m) return;
-      const id = m[1];
+      let params;
+      try { params = new URLSearchParams(window.location.hash.replace(/^#/, '')); } catch (err) { return; }
+      const f = FILTERS.find(x => params.has(x.key));
+      if (!f) return;
+      const value = (params.get(f.key) || '').trim();
+      if (!f.valid.test(value)) return;
       const started = Date.now();
       const timer = setInterval(() => {
-        const input = document.getElementById(SMP.filterInputId);
+        const input = f.input();
         if (!input) {
           if (Date.now() - started > 30000) clearInterval(timer);
           return;
         }
         clearInterval(timer);
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-        setter.call(input, id);
+        setter.call(input, value);
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
         setTimeout(() => {
           const apply = Array.from(document.querySelectorAll('button'))
-            .find(b => b.textContent.trim() === SMP.applyButton);
+            .find(b => b.textContent.trim() === f.apply);
           if (apply) apply.click();
           try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch (err) { /* адрес не меняем */ }
-          log('send-me-pay: фильтр по номеру', id, apply ? 'применён' : '— кнопка не найдена');
+          log('send-me-pay: фильтр', f.key, value, apply ? 'применён' : '— кнопка не найдена');
         }, 300);
       }, 300);
     }
@@ -5684,20 +5782,23 @@
     // Пока ключ не пришёл в заголовке, заглядываем в хранилище сайта раз в минуту
     setInterval(() => { if (!headerSeen) scanStorage(); }, 60000);
     autoFilter();
-    log('send-me-pay: помощник для скрина SMP включён');
+    log('send-me-pay: помощник для тикетов SMP включён');
   }
 
   // ==================================================================
   // 14. СУБАГЕНТ ПО КОШЕЛЬКУ (AGENT WALLET)
   // ==================================================================
 
-  // Выделил номер в поле Agent wallet формы тикета — рядом всплывает
-  // окно в стиле поиска лимитов: чей это кошелёк по листу Payment
-  // references. Строк в ответе может быть несколько (кошелёк был у разных
-  // субагентов) — тогда их можно листать стрелками, первой идёт самая
-  // свежая по Last used.
+  // Выделил номер в поле Agent wallet формы тикета (или в столбце Agent's
+  // wallet таблицы) — рядом всплывает окно в стиле поиска лимитов: чей это
+  // кошелёк. Где искать, решает тип тикета: у SMP M — реквизиты провайдеров
+  // на send-me-pay («Поиск по реквизитам»), у остальных — лист Payment
+  // references. Тип неизвестен — ищем и там, и там. Если кошелёк нашёлся
+  // у нескольких субагентов (провайдеров) — над результатом их список,
+  // листается стрелками; первым идёт самый свежий.
   function initWalletLookup() {
     const CFG = CONFIG.walletLookup;
+    const SCFG = CFG.smp;
 
     // Заголовки приходят с &nbsp;, двоеточием, разным регистром и с
     // притяжательным 's: в форме поле называется «Agent wallet», а столбец
@@ -5791,7 +5892,27 @@
         line-height: 1.4;
       }
       #th-wal-state.loading { color: ${ACCENT}; }
+      #th-wal-state.login { color: #d97706; }
       #th-wal-state svg { width: 15px; height: 15px; flex-shrink: 0; }
+      #th-wal-state-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+      #th-wal-state-action, .th-wal-note a {
+        color: ${ACCENT_HOVER};
+        font-weight: 700;
+        text-decoration: none;
+      }
+      #th-wal-state-action:hover, .th-wal-note a:hover { text-decoration: underline; }
+
+      /* Пояснения над результатом: похожие номера, второе место не проверено */
+      #th-wal-notes {
+        display: none;
+        flex-direction: column;
+        gap: 3px;
+        padding: 7px 12px;
+        background: rgba(217,119,6,0.08);
+        border-bottom: 1px solid ${T.border};
+        flex-shrink: 0;
+      }
+      .th-wal-note { font-size: 11px; color: #b45309; line-height: 1.4; }
 
       /* Кошелёк у нескольких субагентов — список всех, выбранный подсвечен */
       #th-wal-subs {
@@ -5897,6 +6018,20 @@
         min-width: 0;
       }
       .th-wal-detail + .th-wal-detail { margin-top: 4px; }
+      .th-wal-section {
+        padding: 5px 10px;
+        background: ${T.panel};
+        border-bottom: 1px solid ${T.border};
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: .06em;
+        text-transform: uppercase;
+        color: ${T.textDim};
+      }
+      .th-wal-status { font-weight: 700; }
+      .th-wal-status-active { color: #16a34a; }
+      .th-wal-status-inactive { color: #d97706; }
+      .th-wal-status-deleted { color: #dc2626; }
       .th-wal-detail-key { font-size: 10.5px; color: ${T.textDim}; unicode-bidi: plaintext; }
       .th-wal-hl {
         background: #fde047;
@@ -5941,8 +6076,13 @@
       <div id="th-wal-state">
         <svg id="th-wal-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
              stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></svg>
-        <span id="th-wal-state-text"></span>
+        <div id="th-wal-state-body">
+          <span id="th-wal-state-text"></span>
+          <a id="th-wal-state-action" target="_blank" rel="noopener"></a>
+        </div>
       </div>
+
+      <div id="th-wal-notes"></div>
 
       <div id="th-wal-subs">
         <div id="th-wal-subs-title"></div>
@@ -5959,7 +6099,6 @@
       <div id="th-wal-result"></div>
     `;
     document.body.appendChild(popup);
-    popup.querySelector('#th-wal-open').href = CFG.url;
 
     const arrow = document.createElement('div');
     arrow.id = 'th-wal-arrow';
@@ -5971,6 +6110,10 @@
     const stateEl = $('th-wal-state');
     const stateIcon = $('th-wal-state-icon');
     const stateText = $('th-wal-state-text');
+    const stateAction = $('th-wal-state-action');
+    const notesEl = $('th-wal-notes');
+    const openEl = $('th-wal-open');
+    const headingLabel = $('th-wal-heading-label');
     const subsEl = $('th-wal-subs');
     const subsTitle = $('th-wal-subs-title');
     const subsList = $('th-wal-subs-list');
@@ -5988,9 +6131,12 @@
     const ICON_ERROR = '<circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/>'
       + '<line x1="9" y1="9" x2="15" y2="15"/>';
 
-    let found = null;      // { groups, columns, order } — ответ по текущему кошельку
+    const ICON_LOGIN = '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>';
+
+    let found = null;      // { groups, notes } — ответ по текущему кошельку
     let curIdx = 0;        // выбранный субагент
     let wallet = '';
+    let ctxKey = '';       // тикет, в котором выделен кошелёк (тип или номер)
     let lastRect = null;
     let runSeq = 0;        // защита от позднего ответа по предыдущему выделению
     let hideTimer = null;
@@ -6026,11 +6172,25 @@
       }).sort((a, b) => b.last.localeCompare(a.last));
     }
 
-    const cache = new Map();   // кошелёк → { at, promise }
-    function lookup(w) {
-      const hit = cache.get(w);
+    // Ответ по кошельку помним cacheTtl. Ошибку и «нужен вход в SMP» не
+    // запоминаем — следующее выделение спросит заново
+    function cached(map, key, make) {
+      const hit = map.get(key);
       if (hit && Date.now() - hit.at < CFG.cacheTtl) return hit.promise;
-      const promise = postSiteJson(CFG.url, { wallet: w }).then(json => {
+      const promise = make();
+      map.set(key, { at: Date.now(), promise });
+      promise.catch(() => {
+        const cur = map.get(key);
+        if (cur && cur.promise === promise) map.delete(key);
+      });
+      return promise;
+    }
+
+    // Payment references: группы с kind 'th', у каждой — названия и порядок
+    // столбцов листа
+    const thCache = new Map();   // кошелёк → { at, promise }
+    function lookupTh(w) {
+      return cached(thCache, w, () => postSiteJson(CFG.url, { wallet: w }).then(json => {
         if (!json || json.success === false || !Array.isArray(json.data)) {
           throw new Error('неожиданный ответ листа Payment references');
         }
@@ -6038,16 +6198,144 @@
         const order = Array.isArray(json.columns_allow) && json.columns_allow.length
           ? json.columns_allow
           : Object.keys(columns).length ? Object.keys(columns) : Object.keys(json.data[0] || {});
-        const groups = groupBySubagent(json.data);
+        const groups = groupBySubagent(json.data).map(g => ({ ...g, kind: 'th', columns, order }));
         log('Кошелёк', w, '— строк в Payment references:', json.data.length, ', субагентов:', groups.length);
-        return { groups, columns, order };
+        return { groups };
+      }));
+    }
+
+    // ── send-me-pay: реквизиты провайдеров ───────────────────────────
+
+    // Номер счёта сравниваем без пробелов и дефисов, без учёта регистра
+    const compactNumber = v => str(v).replace(/[\s-]+/g, '').toLowerCase();
+
+    function searchSmp(value) {
+      return smpRpc(SCFG.method, {
+        limit: SCFG.limit,
+        offset: 0,
+        options: { ...SCFG.options, clientIDs: SCFG.clientIDs },
+        value: { [SCFG.valueKey]: value },
+      }).then(result => {
+        // Пустой список сервер может прислать как null
+        const list = result.subjects == null ? [] : result.subjects;
+        if (!Array.isArray(list)) throw new Error('неожиданный ответ send-me-pay');
+        return list.filter(x => x && typeof x === 'object');
       });
-      cache.set(w, { at: Date.now(), promise });
-      promise.catch(() => {
-        const cur = cache.get(w);
-        if (cur && cur.promise === promise) cache.delete(w);
+    }
+
+    // Состояние реквизита: удалён (видно только с unscoped), деактивирован
+    // или активен
+    function smpStatus(x) {
+      if (x.deletedAt) return 'deleted';
+      if (x.deactivatedAt || x.isActive === false) return 'inactive';
+      return 'active';
+    }
+    const smpSeen = x => [x.createdAt, x.activatedAt, x.deactivatedAt, x.deletedAt].map(str).sort().pop() || '';
+
+    // Реквизиты собираются по провайдеру (agent). Внутри группы — сначала
+    // активные, потом от новых к старым; группы — так же
+    function groupByProvider(list) {
+      const map = new Map();
+      list.forEach(x => {
+        const agent = x.agent && typeof x.agent === 'object' ? x.agent : {};
+        const key = str(x.agentID) || str(agent.id) || str(agent.name);
+        if (!map.has(key)) map.set(key, []);
+        map.get(key).push(x);
       });
-      return promise;
+      const rank = x => (smpStatus(x) === 'active' ? 0 : 1);
+      const byFresh = (a, b) => rank(a) - rank(b) || smpSeen(b).localeCompare(smpSeen(a));
+      return Array.from(map.values()).map(rows => {
+        rows.sort(byFresh);
+        const agent = rows[0].agent && typeof rows[0].agent === 'object' ? rows[0].agent : {};
+        return {
+          kind: 'smp',
+          rows,
+          latest: rows[0],
+          name: str(agent.name),
+          id: str(rows[0].agentID) || str(agent.id),
+          active: rows.some(x => smpStatus(x) === 'active'),
+          last: rows.map(smpSeen).sort().pop() || '',
+        };
+      }).sort((a, b) => (b.active - a.active) || b.last.localeCompare(a.last));
+    }
+
+    // Поиск по номеру на странице «Поиск по реквизитам» — с 3 символов,
+    // то есть сервер находит и номера, где выделенный — лишь часть. Если
+    // есть точное совпадение, показываем только его; если нет — что нашлось,
+    // с пометкой. Номер с пробелами, не найденный как есть, ищем ещё раз слитно
+    const smpCache = new Map();   // кошелёк → { at, promise }
+    function lookupSmp(w) {
+      return cached(smpCache, w, async () => {
+        const compact = w.replace(/\s+/g, '');
+        let list = await searchSmp(w);
+        if (!list.length && compact !== w) list = await searchSmp(compact);
+        const exact = list.filter(x => compactNumber(x.value && x.value[SCFG.valueKey]) === compactNumber(w));
+        const groups = groupByProvider(exact.length ? exact : list);
+        log('Кошелёк', w, '— реквизитов на send-me-pay:', list.length, ', точно:', exact.length, ', провайдеров:', groups.length);
+        return { groups, partial: !exact.length && list.length > 0 };
+      });
+    }
+
+    // ── Где искать: по типу тикета ───────────────────────────────────
+
+    const ticketNumber = text => {
+      const t = str(text).replace(/\s+/g, '');
+      return /^\d{3,20}$/.test(t) ? t : '';
+    };
+
+    // Значение поля формы тикета по заголовку: <div class="input-group">
+    // <span class="title">…</span> и поле ввода, выпадающий список или текст
+    function formFieldValue(root, title) {
+      const want = norm(title);
+      for (const group of root.querySelectorAll('.input-group')) {
+        const t = group.querySelector('.title');
+        if (!t || norm(t.textContent) !== want) continue;
+        const inp = group.querySelector('input:not(.multiselect__input), textarea');
+        if (inp && inp.value.trim()) return inp.value.trim();
+        const single = group.querySelector('.multiselect__single');
+        if (single) return single.textContent.trim();
+        return group.textContent.replace(t.textContent, '').replace(/\s+/g, ' ').trim();
+      }
+      return '';
+    }
+
+    // Тип и номер тикета, к которому относится выделенный кошелёк:
+    // в таблице — столбцы Ticket type и Ticket ID той же строки, в форме —
+    // поле Ticket type (если есть) и номер из заголовка «Change ticket no.…»
+    function ticketContext(el) {
+      const ctx = { type: '', ticketId: '' };
+      if (!el || !el.closest) return ctx;
+      if (inWalletColumn(el)) {
+        const td = el.closest('td');
+        const row = td.closest('tr');
+        const table = td.closest('table');
+        const headRow = table.querySelector('tr.table-head') || table.querySelector('thead tr');
+        const cellText = title => {
+          const want = norm(title);
+          const head = headRow && Array.from(headRow.cells).find(c => norm(c.textContent) === want);
+          const cell = head && row.cells[head.cellIndex];
+          return cell ? cell.textContent.replace(/\s+/g, ' ').trim() : '';
+        };
+        ctx.type = cellText(CFG.ticketTypeColumn);
+        ctx.ticketId = ticketNumber(cellText(CFG.ticketIdColumn));
+        return ctx;
+      }
+      const group = el.closest('.input-group');
+      const root = group && (group.closest('.modal_content') || group.closest('.modal_wrap') || group.closest('form'));
+      if (!root) return ctx;
+      ctx.type = formFieldValue(root, CFG.ticketTypeColumn);
+      const title = Array.from(root.querySelectorAll('div.title'))
+        .map(t => /(?:no\.?|№)\s*(\d{3,20})/i.exec(t.textContent))
+        .find(Boolean);
+      ctx.ticketId = title ? title[1] : ticketNumber(formFieldValue(root, CFG.ticketIdColumn));
+      return ctx;
+    }
+
+    // 'smp' — тикет SMP M, 'th' — любой другой, 'both' — тип не узнали
+    function whereToLook(ctx) {
+      if (ctx.type) return Promise.resolve(isSmpTicketType(ctx.type) ? 'smp' : 'th');
+      if (!ctx.ticketId) return Promise.resolve('both');
+      return ticketInfo(ctx.ticketId).then(info => (info.smp ? 'smp' : info.known ? 'th' : 'both'));
     }
 
     // ── Отрисовка ────────────────────────────────────────────────────
@@ -6082,6 +6370,10 @@
       const pairs = obj && typeof obj === 'object' && !Array.isArray(obj)
         ? Object.keys(obj).map(k => [k.replace(/_+/g, ' ').trim(), str(obj[k])])
         : [['', text]];
+      renderPairs(el, pairs);
+    }
+
+    function renderPairs(el, pairs) {
       pairs.forEach(([key, value]) => {
         const line = document.createElement('div');
         line.className = 'th-wal-detail';
@@ -6127,21 +6419,42 @@
       resultEl.appendChild(line);
     }
 
-    // Выбранный субагент: заголовок и столбцы. Если строк у него несколько,
-    // в обычных столбцах — все разные значения (обычно одно), Last used —
-    // самый свежий, реквизиты — из самой свежей строки, и отдельной
-    // строкой — сколько всего записей и дата первой.
+    // Ссылка в шапке окна — туда, где искали: лист Payment references или
+    // «Поиск по реквизитам» на send-me-pay с этим номером
+    function setOpenLink(kind) {
+      if (kind === 'smp') {
+        openEl.href = smpPageUrl(SCFG.pageUrl, 'th-requisite', wallet);
+        openEl.title = 'Открыть «Поиск по реквизитам» на send-me-pay с этим номером';
+      } else {
+        openEl.href = CFG.url;
+        openEl.title = 'Открыть лист Payment references';
+      }
+    }
+
+    // Выбранный субагент (провайдер): заголовок и его данные
     function renderResult() {
       const g = found.groups[curIdx];
+      headingLabel.textContent = g.kind === 'smp' ? 'Провайдер на send-me-pay' : 'Субагент';
       headingName.textContent = g.name || '—';
       headingId.textContent = g.id ? `ID ${g.id}` : '';
       headingEl.style.display = 'flex';
+      setOpenLink(g.kind);
 
-      const skip = new Set([CFG.subagentColumn, CFG.subagentIdColumn, ...Object.values(CFG.joinIds)]);
       resultEl.innerHTML = '';
-      found.order.forEach(key => {
+      if (g.kind === 'smp') renderSmpGroup(g); else renderThGroup(g);
+      resultEl.style.display = 'flex';
+      resultEl.scrollTop = 0;
+    }
+
+    // Payment references. Если строк у субагента несколько, в обычных
+    // столбцах — все разные значения (обычно одно), Last used — самый
+    // свежий, реквизиты — из самой свежей строки, и отдельной строкой —
+    // сколько всего записей и дата первой.
+    function renderThGroup(g) {
+      const skip = new Set([CFG.subagentColumn, CFG.subagentIdColumn, ...Object.values(CFG.joinIds)]);
+      g.order.forEach(key => {
         if (skip.has(key) || !(key in g.latest)) return;
-        const label = str(found.columns[key]) || key;
+        const label = str(g.columns[key]) || key;
         if (key === CFG.dateColumn) {
           if (g.last) addRow(label, g.last);
           if (g.rows.length > 1) {
@@ -6164,15 +6477,85 @@
         });
         if (values.length) addRow(label, values.join(', '));
       });
-      resultEl.style.display = 'flex';
-      resultEl.scrollTop = 0;
+    }
+
+    // Дата send-me-pay (ISO, UTC) — в местном времени, как ГГГГ-ММ-ДД ЧЧ:ММ
+    function smpDate(value) {
+      const d = new Date(str(value));
+      if (!str(value) || isNaN(d.getTime()) || d.getFullYear() < 2000) return '';
+      const p2 = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+    }
+
+    const SMP_VALUE_LABELS = {
+      current_number: 'Номер счёта', name: 'Владелец', bank_name: 'Банк',
+      bank_code: 'Код банка', bank_branch: 'Отделение',
+    };
+    const SMP_STATUS = { active: 'активен', inactive: 'деактивирован', deleted: 'удалён' };
+
+    function smpStatusText(x) {
+      const status = smpStatus(x);
+      const when = status === 'deleted' ? smpDate(x.deletedAt)
+        : status === 'inactive' ? smpDate(x.deactivatedAt)
+        : smpDate(x.activatedAt);
+      return SMP_STATUS[status] + (when ? (status === 'active' ? ` с ${when}` : ` ${when}`) : '');
+    }
+
+    // Направление метода: у реквизита оно в настройках метода клиента
+    function smpDirection(x) {
+      const cm = x.clientMethod && typeof x.clientMethod === 'object' ? x.clientMethod : {};
+      const apm = x.agentPaymentMethod && typeof x.agentPaymentMethod === 'object' ? x.agentPaymentMethod : {};
+      const dep = typeof cm.isDeposit === 'boolean' ? cm.isDeposit : apm.isDeposit;
+      return dep === true ? 'депозит' : dep === false ? 'вывод' : '';
+    }
+
+    // send-me-pay: каждый реквизит провайдера с этим номером отдельно
+    // (обычно он один) — состояние, сам реквизит, метод, страна, субагент
+    // в TH, когда и кем создан
+    function renderSmpGroup(g) {
+      g.rows.forEach((x, i) => {
+        if (g.rows.length > 1) {
+          const sec = document.createElement('div');
+          sec.className = 'th-wal-section';
+          sec.textContent = `Реквизит ${i + 1} из ${g.rows.length}`;
+          resultEl.appendChild(sec);
+        }
+        addRow('Статус', v => {
+          v.classList.add('th-wal-status', `th-wal-status-${smpStatus(x)}`);
+          v.textContent = smpStatusText(x);
+        });
+        const value = x.value && typeof x.value === 'object' ? x.value : {};
+        const keys = Object.keys(value).filter(k => value[k] !== null && typeof value[k] !== 'object' && str(value[k]));
+        keys.sort((a, b) => (a === SCFG.valueKey ? -1 : b === SCFG.valueKey ? 1 : 0));
+        if (keys.length) {
+          addRow('Реквизит', v => renderPairs(v, keys.map(k => [SMP_VALUE_LABELS[k] || k.replace(/_+/g, ' ').trim(), str(value[k])])));
+        }
+        if (str(x.name) && str(x.name) !== str(value.name)) addRow('Название', str(x.name));
+        const method = x.method && typeof x.method === 'object' ? x.method : {};
+        const methodText = [str(method.name), smpDirection(x)].filter(Boolean).join(' · ');
+        if (methodText) addRow('Метод', methodText);
+        const country = [str(x.countryID), str(x.currencyID)].filter(Boolean).join(' · ');
+        if (country) addRow('Страна', country);
+        const cm = x.clientMethod && typeof x.clientMethod === 'object' ? x.clientMethod : {};
+        if (str(cm.subagentID) && str(cm.subagentID) !== '0') addRow('Субагент в TH', str(cm.subagentID));
+        if (smpDate(x.createdAt)) addRow('Создан', smpDate(x.createdAt));
+        const author = x.author && typeof x.author === 'object' ? x.author : {};
+        const alias = author.alias && typeof author.alias === 'object' ? str(author.alias.alias) : '';
+        const who = alias || str(author.nickname);
+        if (who) addRow('Автор', who);
+      });
     }
 
     // Список субагентов — только если кошелёк нашёлся у нескольких
     function renderSubs() {
       const n = found ? found.groups.length : 0;
       if (n < 2) { subsEl.style.display = 'none'; return; }
-      subsTitle.textContent = `Кошелёк есть у ${n} ${plural(n, 'субагента', 'субагентов', 'субагентов')}`;
+      const kinds = new Set(found.groups.map(g => g.kind));
+      subsTitle.textContent = kinds.size > 1
+        ? `Кошелёк нашёлся у ${n}: в Payment references и на send-me-pay`
+        : kinds.has('smp')
+          ? `Номер есть у ${n} ${plural(n, 'провайдера', 'провайдеров', 'провайдеров')} на send-me-pay`
+          : `Кошелёк есть у ${n} ${plural(n, 'субагента', 'субагентов', 'субагентов')}`;
       subsList.innerHTML = '';
       found.groups.forEach((g, i) => {
         const b = document.createElement('button');
@@ -6184,9 +6567,17 @@
         name.textContent = g.name || '—';
         const meta = document.createElement('span');
         meta.className = 'th-wal-sub-meta';
-        const bank = str(g.latest[CFG.bankColumn]);
-        const count = g.rows.length > 1 ? recordsText(g.rows.length) : '';
-        meta.textContent = [g.id ? `ID ${g.id}` : '', bank, g.last, count].filter(Boolean).join(' · ');
+        if (g.kind === 'smp') {
+          const method = g.latest.method && typeof g.latest.method === 'object' ? str(g.latest.method.name) : '';
+          const count = g.rows.length > 1 ? `${g.rows.length} ${plural(g.rows.length, 'реквизит', 'реквизита', 'реквизитов')}` : '';
+          meta.textContent = [kinds.size > 1 ? 'send-me-pay' : '', method, SMP_STATUS[smpStatus(g.latest)], count]
+            .filter(Boolean).join(' · ');
+        } else {
+          const bank = str(g.latest[CFG.bankColumn]);
+          const count = g.rows.length > 1 ? recordsText(g.rows.length) : '';
+          meta.textContent = [kinds.size > 1 ? 'Payment references' : '', g.id ? `ID ${g.id}` : '', bank, g.last, count]
+            .filter(Boolean).join(' · ');
+        }
         b.appendChild(name);
         b.appendChild(meta);
         subsList.appendChild(b);
@@ -6194,39 +6585,118 @@
       subsEl.style.display = 'flex';
     }
 
-    function showState(kind, text, iconMarkup) {
+    // action — ссылка под текстом (открыть send-me-pay, когда нужен вход)
+    function showState(kind, text, iconMarkup, action) {
       stateEl.className = kind;
       stateEl.style.display = 'flex';
       stateIcon.innerHTML = iconMarkup;
       stateText.textContent = text;
+      if (action) {
+        stateAction.textContent = action.text;
+        stateAction.href = action.href;
+        stateAction.style.display = '';
+      } else {
+        stateAction.style.display = 'none';
+        stateAction.removeAttribute('href');
+      }
       resultEl.style.display = 'none';
       subsEl.style.display = 'none';
       headingEl.style.display = 'none';
+      notesEl.style.display = 'none';
     }
 
-    async function run(w, rect) {
+    // Пояснения над результатом; у пояснения может быть ссылка
+    function renderNotes(notes) {
+      notesEl.innerHTML = '';
+      notes.forEach(n => {
+        const line = document.createElement('div');
+        line.className = 'th-wal-note';
+        line.appendChild(document.createTextNode(n.text));
+        if (n.link) {
+          line.appendChild(document.createTextNode(' '));
+          const a = document.createElement('a');
+          a.href = n.link.href;
+          a.target = '_blank';
+          a.rel = 'noopener';
+          a.textContent = n.link.text;
+          line.appendChild(a);
+        }
+        notesEl.appendChild(line);
+      });
+      notesEl.style.display = notes.length ? 'flex' : 'none';
+    }
+
+    const smpLoginLink = () => ({ text: 'Открыть поиск на send-me-pay →', href: smpPageUrl(SCFG.pageUrl, 'th-requisite', wallet) });
+
+    const SEARCHING = {
+      th: 'Ищу в Payment references…',
+      smp: 'Тикет SMP — ищу на send-me-pay…',
+      both: 'Тип тикета не узнать — ищу в Payment references и на send-me-pay…',
+    };
+    const NOT_FOUND = {
+      th: 'Кошелька нет в Payment references',
+      smp: 'Номера нет на send-me-pay (Поиск по реквизитам)',
+      both: 'Кошелька нет ни в Payment references, ни на send-me-pay',
+    };
+
+    const settle = p => p.then(value => ({ ok: true, value }), error => ({ ok: false, error }));
+
+    async function run(w, rect, ctx) {
       const seq = ++runSeq;
       wallet = w;
       found = null;
       curIdx = 0;
       queryEl.textContent = w;
-      showState('loading', 'Ищу в Payment references…', ICON_SPINNER);
+      setOpenLink('th');
+      showState('loading', ctx.type || !ctx.ticketId ? 'Ищу…' : 'Узнаю тип тикета…', ICON_SPINNER);
       place(rect);
-      try {
-        const res = await lookup(w);
-        if (seq !== runSeq) return;
-        found = res;
-        if (!res.groups.length) {
-          showState('empty', 'Кошелька нет в Payment references', ICON_EMPTY);
-        } else {
-          stateEl.style.display = 'none';
-          renderSubs();
-          renderResult();
-        }
-      } catch (err) {
-        if (seq !== runSeq) return;
-        log('Кошелёк: ошибка запроса', w, err);
-        showState('error', `Не удалось проверить кошелёк: ${err.message}`, ICON_ERROR);
+
+      const where = await whereToLook(ctx);
+      if (seq !== runSeq) return;
+      log('Кошелёк', w, 'тикет', ctx, '→ ищем:', where);
+      setOpenLink(where === 'th' ? 'th' : 'smp');
+      showState('loading', SEARCHING[where], ICON_SPINNER);
+      place(rect);
+
+      const thTask = where !== 'smp' ? settle(lookupTh(w)) : null;
+      const smpTask = where !== 'th' ? settle(lookupSmp(w)) : null;
+      const th = thTask && await thTask;
+      const smp = smpTask && await smpTask;
+      if (seq !== runSeq) return;
+
+      const groups = [];
+      const notes = [];
+      if (th && th.ok) groups.push(...th.value.groups);
+      if (smp && smp.ok) {
+        groups.push(...smp.value.groups);
+        if (smp.value.partial) notes.push({ text: 'На send-me-pay нет точного совпадения — показаны номера, похожие на этот.' });
+      }
+      const smpLogin = !!(smp && !smp.ok && smp.error.smpLogin);
+      [th, smp].forEach(r => { if (r && !r.ok) log('Кошелёк: ошибка запроса', w, r.error); });
+
+      if (groups.length) {
+        if (th && !th.ok) notes.push({ text: `Payment references не проверен: ${th.error.message}.` });
+        if (smpLogin) notes.push({ text: `send-me-pay не проверен: ${smp.error.message}.`, link: smpLoginLink() });
+        else if (smp && !smp.ok) notes.push({ text: `send-me-pay не проверен: ${smp.error.message}.` });
+        found = { groups, notes };
+        stateEl.style.display = 'none';
+        renderNotes(notes);
+        renderSubs();
+        renderResult();
+      } else if (smpLogin) {
+        setOpenLink('smp');
+        const thPart = th && th.ok ? 'В Payment references кошелька нет, а на send-me-pay' : 'Тикет SMP — кошелёк ищется на send-me-pay, а';
+        showState('login', `${thPart} ${smp.error.message}. Войдите в send-me-pay — скрипт возьмёт ключ с вкладки — и выделите номер ещё раз.`,
+          ICON_LOGIN, smpLoginLink());
+      } else if ((th && !th.ok) || (smp && !smp.ok)) {
+        const parts = [];
+        if (th && !th.ok) parts.push((smp ? 'Payment references: ' : '') + th.error.message);
+        else if (th) parts.push('в Payment references кошелька нет');
+        if (smp && !smp.ok) parts.push((th ? 'send-me-pay: ' : '') + smp.error.message);
+        else if (smp) parts.push('на send-me-pay номера нет');
+        showState('error', `Не удалось проверить кошелёк: ${parts.join('; ')}`, ICON_ERROR);
+      } else {
+        showState('empty', NOT_FOUND[where], ICON_EMPTY);
       }
       // После ответа высота окна меняется — позицию считаем заново
       place(rect);
@@ -6329,7 +6799,7 @@
         const to = act.selectionEnd;
         if (typeof from !== 'number' || typeof to !== 'number' || to <= from) return null;
         const text = clean(act.value.slice(from, to));
-        return text ? { text, rect: act.getBoundingClientRect() } : null;
+        return text ? { text, rect: act.getBoundingClientRect(), el: act } : null;
       }
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
@@ -6338,17 +6808,20 @@
       const inside = el => inWalletField(el) || inWalletColumn(el);
       if (!inside(a) && !inside(f)) return null;
       const text = clean(sel.toString());
-      return text ? { text, rect: sel.getRangeAt(0).getBoundingClientRect() } : null;
+      return text ? { text, rect: sel.getRangeAt(0).getBoundingClientRect(), el: inside(a) ? a : f } : null;
     }
 
     function check() {
       const hit = selectedWallet();
       if (!hit) { hide(); return; }
-      if (hit.text === wallet && popup.style.display === 'flex' && !popup.classList.contains('th-wal-hiding')) {
+      const ctx = ticketContext(hit.el);
+      const key = `${ctx.type}|${ctx.ticketId}`;
+      if (hit.text === wallet && key === ctxKey && popup.style.display === 'flex' && !popup.classList.contains('th-wal-hiding')) {
         place(hit.rect);
         return;
       }
-      run(hit.text, hit.rect);
+      ctxKey = key;
+      run(hit.text, hit.rect, ctx);
     }
 
     // ── События ──────────────────────────────────────────────────────
@@ -6366,6 +6839,12 @@
       if (!found || found.groups.length < 2) return;
       select((curIdx + delta + found.groups.length) % found.groups.length);
     }
+    // Переход на send-me-pay — номер ещё и в буфере, на всякий случай
+    popup.addEventListener('click', e => {
+      const a = e.target instanceof Element ? e.target.closest('a') : null;
+      if (a && a.href && a.href.indexOf(CONFIG.smp.origin) === 0) copyText(wallet);
+    });
+
     subsList.addEventListener('click', e => {
       const b = e.target instanceof Element ? e.target.closest('.th-wal-sub') : null;
       if (b) select(Number(b.dataset.idx));
@@ -6408,7 +6887,7 @@
       hide();
     }, { passive: true, capture: true });
 
-    log('Субагент по кошельку включён, лист:', CFG.url);
+    log('Субагент по кошельку включён: лист', CFG.url, ', для SMP — send-me-pay', SCFG.pageUrl);
   }
 
   // ==================================================================
@@ -6693,10 +7172,10 @@
   // ==================================================================
 
   function start() {
-    // На send-me-pay.com — только помощник для скрина SMP: функции списка
-    // тикетов там не нужны
+    // На send-me-pay.com — только помощник для тикетов SMP (ключ доступа и
+    // фильтр по номеру): функции списка тикетов там не нужны
     if (isSmpPage()) {
-      if (isFeatureEnabled('txScreen')) initSmpBridge();
+      if (isFeatureEnabled('txScreen') || isFeatureEnabled('walletLookup')) initSmpBridge();
       return;
     }
     initSettingsPanel();
