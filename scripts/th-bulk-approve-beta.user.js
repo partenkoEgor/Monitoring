@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TH Management — Bulk Approve Tickets (BETA)
 // @namespace    th-management-bulk-approve-beta
-// @version      0.36
+// @version      0.37
 // @description  Открывает каждый видимый тикет и переводит его в целевой статус, нажав Apply: "Bulk Approve (225)" — для тикетов с External Status "Approved (M)" выставляет "225 Approved by agent" (перед прогоном можно вставить список Ticket ID, и тогда скрипт сам подставляет их в фильтр страницы пачками по 100, либо нажать «Запустить по экрану» и работать с тем, что уже выведено); "Bulk Response (239)" — для тикетов, у которых транзакция в статусе rejected, а External Status — один из семи (The money has not been sent, cancel it (M); Adjust the payout amount (M); 185; 191; 199; 203; 238), выставляет "239 Response to user (M)" (если в списке Amount = 0, сумма берётся из колонки Transaction Amount и вписывается числом в поле Amount by receipt, после чего скрипт проверяет, что она действительно сохранилась; если взять нечего или сумма не сохранилась — тикет выносится в отдельный список). Колонки ищутся по названию в шапке таблицы (с резервным номером на случай, если названия не найдены). Ловит swal2-окна (кроме "OK!") и выводит список тикет-Transaction ID в финальном alert для ручной проверки на дубликаты. В конце показывает итоговое окно, из которого можно скопировать таблицу «Ticket ID / Transaction ID / Amount» для учёта. В сводке видно, сколько обработанных тикетов были свежими, а сколько зависшими (по колонке Processing Date). Третий режим — «по списку (225)»: оператор приносит список «Ticket ID → Transaction ID», скрипт вписывает номер транзакции в тикеты, у которых он пуст, и закрывает их как 225; с включённым автопилотом он сам подставляет тикеты из списка в фильтр страницы пачками по 100 и нажимает Apply, пока список не кончится. Есть кнопка СТОП.
 // @match        https://th-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://managment.io/en/admin/backoffice/paymentsupport*
@@ -7522,6 +7522,17 @@
 
   function setMenuOpen(open) {
     if (!menuPanel || !menuBtn) return;
+    if (open) {
+      // Кнопку можно перетащить (0.37): меню раскрывается в ту сторону, где больше места.
+      const c = menuPanel.parentElement;
+      const r = c ? c.getBoundingClientRect() : null;
+      const down = !!r && r.top + r.height / 2 < window.innerHeight / 2;
+      const toRight = !!r && r.left + r.width / 2 < window.innerWidth / 2;
+      menuPanel.style.top = down ? 'calc(100% + 8px)' : 'auto';
+      menuPanel.style.bottom = down ? 'auto' : 'calc(100% + 8px)';
+      menuPanel.style.left = toRight ? '0' : 'auto';
+      menuPanel.style.right = toRight ? 'auto' : '0';
+    }
     menuPanel.style.display = open ? 'flex' : 'none';
     menuBtn.textContent = open ? 'Bulk Approve BETA ▾' : 'Bulk Approve BETA ▴';
     menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -7545,6 +7556,123 @@
     stopBtn.disabled = !state.isRunning || state.stopRequested;
     stopBtn.style.display = state.isRunning ? 'inline-block' : 'none';
     stopBtn.textContent = state.stopRequested ? 'Останавливаю...' : 'СТОП (BETA)';
+  }
+
+  // ---------------------------------------------------------------------------
+  // makeDraggable — плавающую кнопку можно перетащить мышью.
+  // Общий хелпер (одинаковый во всех скриптах), но каждый скрипт несёт свою копию
+  // и работает без остальных. Позиция хранится локально в браузере пользователя
+  // (GM_setValue, если он выдан скрипту, иначе localStorage) под ключом storeKey.
+  // Запоминается ближайший угол экрана и отступ от него, поэтому при изменении
+  // размера окна кнопка держится своего угла и не уезжает за край.
+  // Клик после перетаскивания не срабатывает. Alt+клик — вернуть кнопку на место.
+  //   opts.exclude — селектор внутренних элементов, за которые не тащим (например, меню).
+  // ---------------------------------------------------------------------------
+  function makeDraggable(el, storeKey, opts) {
+    opts = opts || {};
+    if (!el || el.__dragInit) return;
+    el.__dragInit = true;
+    var THRESHOLD = 5, MARGIN = 4;
+    var hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
+    var load = function () {
+      try {
+        var raw = hasGM ? GM_getValue(storeKey, null) : localStorage.getItem(storeKey);
+        var p = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : null;
+        return p && typeof p.dx === 'number' && typeof p.dy === 'number' ? p : null;
+      } catch (e) { return null; }
+    };
+    var save = function (p) {
+      try {
+        var s = p ? JSON.stringify(p) : null;
+        if (hasGM) GM_setValue(storeKey, s);
+        else if (s) localStorage.setItem(storeKey, s);
+        else localStorage.removeItem(storeKey);
+      } catch (e) { /* хранилище недоступно — просто не запоминаем */ }
+    };
+    var initial = { left: el.style.left, top: el.style.top, right: el.style.right, bottom: el.style.bottom };
+    var clamp = function (v, max) { return Math.max(MARGIN, Math.min(v, Math.max(MARGIN, max - MARGIN))); };
+    var place = function (left, top) {
+      var r = el.getBoundingClientRect();
+      el.style.left = clamp(left, window.innerWidth - r.width) + 'px';
+      el.style.top = clamp(top, window.innerHeight - r.height) + 'px';
+      el.style.right = 'auto';
+      el.style.bottom = 'auto';
+    };
+    var dragging = false;
+    var apply = function () {
+      if (dragging) return;
+      var p = load();
+      if (!p) return;
+      var r = el.getBoundingClientRect();
+      if (!r.width && !r.height) return; // скрыта — разместим, когда появится
+      place(p.h === 'right' ? window.innerWidth - r.width - p.dx : p.dx,
+            p.v === 'bottom' ? window.innerHeight - r.height - p.dy : p.dy);
+    };
+    var toAnchor = function () {
+      var r = el.getBoundingClientRect();
+      var right = window.innerWidth - r.right, bottom = window.innerHeight - r.bottom;
+      return {
+        h: r.left <= right ? 'left' : 'right', dx: Math.round(Math.max(0, r.left <= right ? r.left : right)),
+        v: r.top <= bottom ? 'top' : 'bottom', dy: Math.round(Math.max(0, r.top <= bottom ? r.top : bottom)),
+      };
+    };
+
+    var start = null, suppressClick = false, prevUserSelect = '';
+    el.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 || e.altKey) return;
+      if (opts.exclude && e.target.closest && e.target.closest(opts.exclude)) return;
+      var r = el.getBoundingClientRect();
+      start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top, id: e.pointerId };
+      dragging = false;
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', finish, true);
+      window.addEventListener('pointercancel', finish, true);
+    });
+    var onMove = function (e) {
+      if (!start || e.pointerId !== start.id) return;
+      var dx = e.clientX - start.x, dy = e.clientY - start.y;
+      if (!dragging) {
+        if (Math.abs(dx) < THRESHOLD && Math.abs(dy) < THRESHOLD) return;
+        dragging = true;
+        prevUserSelect = document.body.style.userSelect;
+        document.body.style.userSelect = 'none';
+        el.style.cursor = 'grabbing';
+      }
+      e.preventDefault();
+      place(start.left + dx, start.top + dy);
+    };
+    var finish = function (e) {
+      if (!start || (e && e.pointerId !== start.id)) return;
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', finish, true);
+      window.removeEventListener('pointercancel', finish, true);
+      if (dragging) {
+        suppressClick = true;
+        setTimeout(function () { suppressClick = false; }, 0);
+        document.body.style.userSelect = prevUserSelect;
+        el.style.cursor = '';
+        save(toAnchor());
+      }
+      start = null;
+      dragging = false;
+    };
+    // Глушим клик, который браузер шлёт после перетаскивания, и Alt+клик (сброс позиции).
+    window.addEventListener('click', function (e) {
+      if (!el.contains(e.target)) return;
+      if (suppressClick) {
+        suppressClick = false;
+        e.preventDefault(); e.stopImmediatePropagation();
+      } else if (e.altKey) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        save(null);
+        el.style.left = initial.left; el.style.top = initial.top;
+        el.style.right = initial.right; el.style.bottom = initial.bottom;
+      }
+    }, true);
+
+    window.addEventListener('resize', apply);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(apply).observe(el);
+    apply();
   }
 
   function addTriggerButtons() {
@@ -7701,6 +7829,7 @@
     container.appendChild(stopBtn);
     container.appendChild(menuBtn);
     document.body.appendChild(container);
+    makeDraggable(container, 'th-bulk-approve-beta-pos', { exclude: '#bulk-approve-beta-menu' });
     setMenuOpen(false);
     updateButtonsUI();
   }
