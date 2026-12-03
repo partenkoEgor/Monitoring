@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TH Management — Bulk Approve Tickets (BETA)
 // @namespace    th-management-bulk-approve-beta
-// @version      0.37
+// @version      0.38
 // @description  Открывает каждый видимый тикет и переводит его в целевой статус, нажав Apply: "Bulk Approve (225)" — для тикетов с External Status "Approved (M)" выставляет "225 Approved by agent" (перед прогоном можно вставить список Ticket ID, и тогда скрипт сам подставляет их в фильтр страницы пачками по 100, либо нажать «Запустить по экрану» и работать с тем, что уже выведено); "Bulk Response (239)" — для тикетов, у которых транзакция в статусе rejected, а External Status — один из семи (The money has not been sent, cancel it (M); Adjust the payout amount (M); 185; 191; 199; 203; 238), выставляет "239 Response to user (M)" (если в списке Amount = 0, сумма берётся из колонки Transaction Amount и вписывается числом в поле Amount by receipt, после чего скрипт проверяет, что она действительно сохранилась; если взять нечего или сумма не сохранилась — тикет выносится в отдельный список). Колонки ищутся по названию в шапке таблицы (с резервным номером на случай, если названия не найдены). Ловит swal2-окна (кроме "OK!") и выводит список тикет-Transaction ID в финальном alert для ручной проверки на дубликаты. В конце показывает итоговое окно, из которого можно скопировать таблицу «Ticket ID / Transaction ID / Amount» для учёта. В сводке видно, сколько обработанных тикетов были свежими, а сколько зависшими (по колонке Processing Date). Третий режим — «по списку (225)»: оператор приносит список «Ticket ID → Transaction ID», скрипт вписывает номер транзакции в тикеты, у которых он пуст, и закрывает их как 225; с включённым автопилотом он сам подставляет тикеты из списка в фильтр страницы пачками по 100 и нажимает Apply, пока список не кончится. Есть кнопка СТОП.
 // @match        https://th-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://managment.io/en/admin/backoffice/paymentsupport*
@@ -6373,7 +6373,7 @@
         progressBox = document.createElement('div');
         progressBox.id = 'bulk-approve-beta-progress';
         progressBox.style.cssText = [
-          'position:fixed', 'right:20px', 'bottom:70px', 'z-index:999998',
+          'position:fixed', 'right:20px', 'bottom:150px', 'z-index:999998',
           'background:rgba(28,28,30,.92)', 'color:#fff', 'padding:10px 14px',
           'border-radius:8px', 'font-family:system-ui,Arial,sans-serif',
           'font-size:13px', 'line-height:1.5', 'max-width:340px',
@@ -7534,6 +7534,8 @@
       menuPanel.style.right = toRight ? 'auto' : '0';
     }
     menuPanel.style.display = open ? 'flex' : 'none';
+    // Открытое меню — поверх соседних плавающих кнопок (Limits, другая версия Bulk Approve)
+    if (menuPanel.parentElement) menuPanel.parentElement.style.zIndex = open ? '2147483646' : '999999';
     menuBtn.textContent = open ? 'Bulk Approve BETA ▾' : 'Bulk Approve BETA ▴';
     menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
@@ -7554,7 +7556,7 @@
     }
 
     stopBtn.disabled = !state.isRunning || state.stopRequested;
-    stopBtn.style.display = state.isRunning ? 'inline-block' : 'none';
+    stopBtn.style.display = state.isRunning ? 'inline-flex' : 'none';
     stopBtn.textContent = state.stopRequested ? 'Останавливаю...' : 'СТОП (BETA)';
   }
 
@@ -7675,6 +7677,36 @@
     apply();
   }
 
+  // ---------------------------------------------------------------------------
+  // stylePill — единый вид плавающих кнопок во всех скриптах отдела: тёмная
+  // «таблетка», цветная точка и рамка в цвет кнопки. Точка — псевдоэлемент,
+  // поэтому смена textContent её не стирает. Класс thbb-pulse — точка пульсирует.
+  // ---------------------------------------------------------------------------
+  function stylePill(btn, accent) {
+    if (!document.getElementById('thbb-pill-style')) {
+      const st = document.createElement('style');
+      st.id = 'thbb-pill-style';
+      st.textContent =
+        '.thbb-pill{display:inline-flex;align-items:center;gap:7px;padding:8px 14px;border-radius:999px;' +
+        'background:rgba(12,18,35,.9);border:1px solid var(--pill-b);color:var(--pill-t);' +
+        'font:600 13px system-ui,Arial,sans-serif;line-height:1.2;cursor:pointer;' +
+        'box-shadow:0 4px 12px rgba(0,0,0,.25);user-select:none;white-space:nowrap;}' +
+        '.thbb-pill::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--pill-a);flex-shrink:0;}' +
+        '.thbb-pill:hover:not(:disabled){border-color:var(--pill-a);box-shadow:0 4px 14px rgba(0,0,0,.3),0 0 10px var(--pill-g);}' +
+        '.thbb-pill.thbb-pulse::before{animation:thbb-pulse 1.2s ease-in-out infinite;}' +
+        '@keyframes thbb-pulse{0%,100%{opacity:1;}50%{opacity:.3;}}';
+      (document.head || document.documentElement).appendChild(st);
+    }
+    const h = accent.replace('#', '');
+    const rgb = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+    const tint = rgb.map((c) => Math.round(c * 0.45 + 255 * 0.55));
+    btn.classList.add('thbb-pill');
+    btn.style.setProperty('--pill-a', accent);
+    btn.style.setProperty('--pill-b', 'rgba(' + rgb.join(',') + ',.55)');
+    btn.style.setProperty('--pill-g', 'rgba(' + rgb.join(',') + ',.35)');
+    btn.style.setProperty('--pill-t', 'rgb(' + tint.join(',') + ')');
+  }
+
   function addTriggerButtons() {
     if (document.getElementById('bulk-approve-beta-btn')) return;
 
@@ -7682,7 +7714,7 @@
     container.id = 'bulk-approve-beta-buttons';
     Object.assign(container.style, {
       position: 'fixed',
-      bottom: '20px',
+      bottom: '62px', // над стабильной версией: обе могут стоять одновременно
       right: '20px',
       zIndex: 999999,
       display: 'flex',
@@ -7783,17 +7815,7 @@
     menuBtn.type = 'button';
     menuBtn.title = 'Действия Bulk Approve (BETA)';
     menuBtn.setAttribute('aria-haspopup', 'true');
-    Object.assign(menuBtn.style, {
-      padding: '8px 14px',
-      background: '#2ABFCF',
-      color: '#fff',
-      border: 'none',
-      borderRadius: '999px',
-      fontSize: '13px',
-      fontWeight: '600',
-      cursor: 'pointer',
-      boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
-    });
+    stylePill(menuBtn, '#2ABFCF');
     menuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (menuBtn.disabled) return;
@@ -7811,18 +7833,9 @@
     stopBtn = document.createElement('button');
     stopBtn.id = 'bulk-approve-beta-stop-btn';
     stopBtn.textContent = 'СТОП (BETA)';
-    Object.assign(stopBtn.style, {
-      padding: '8px 16px',
-      background: '#d32f2f',
-      color: '#fff',
-      border: 'none',
-      borderRadius: '999px',
-      fontSize: '13px',
-      fontWeight: '600',
-      cursor: 'pointer',
-      boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
-      display: 'none',
-    });
+    stylePill(stopBtn, '#ff5252');
+    stopBtn.classList.add('thbb-pulse');
+    stopBtn.style.display = 'none';
     stopBtn.addEventListener('click', requestStop);
 
     container.appendChild(menuPanel);
