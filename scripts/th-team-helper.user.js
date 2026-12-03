@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TH Management — Team Helper
 // @namespace    th-management-team-helper
-// @version      1.48
+// @version      1.49
 // @description  Четырнадцать помощников в одном скрипте: превью вложений при наведении с полноэкранным просмотром (поворот на 90° и масштабирование колесом мыши), тултип на статусе тикета (для закрытых — предыдущий статус и кто его выставил, для In progress и In progress (M) — у кого в работе; с именем и отделом из справочника админов), поиск лимитов по странице Confluence при выделении текста, справочник админов (имя и отдел по логину) в окне истории тикета, автоподстановка своего Reddy ID в модалку экспорта файла, автоподстановка диапазона дат в фильтр, кнопка «Данные тикета» в форме редактирования и в каждой строке таблицы, которая копирует собранные поля и опциональный шаблон комментария в буфер обмена, кнопка «Добавить шаблонный комментарий» над Comment (internal) с готовыми текстами по статусу тикета, компактные кнопки вместо длинных ссылок на файлы в таблице, копирование значения любой ячейки по клику, копирование всего столбца кнопкой на заголовке, обмен сохранёнными фильтрами с коллегами через текстовый код и значок у Transaction ID, который показывает скрин, приложенный к транзакции в отчётах Deposit requests и Withdrawal requests (отчёт выбирается по типу тикета; у тикетов SMP M — скрин вывода с send-me-pay), а выделение номера в поле Agent wallet показывает, какому субагенту принадлежит кошелёк, по листу Payment references (у тикетов SMP M — какому провайдеру на send-me-pay). На страницах отчётов requestwithdrawal и requestrefill работает только превью вложений. Каждую функцию можно включить или выключить в блоке CONFIG или через панель настроек на странице (кнопка в левом нижнем углу).
 // @match        https://th-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://my-managment.com/en/admin/backoffice/paymentsupport*
@@ -6931,6 +6931,123 @@
     return !isReportPage() || CONFIG.reportPages.features.includes(name);
   }
 
+  // ---------------------------------------------------------------------------
+  // makeDraggable — плавающую кнопку можно перетащить мышью.
+  // Общий хелпер (одинаковый во всех скриптах), но каждый скрипт несёт свою копию
+  // и работает без остальных. Позиция хранится локально в браузере пользователя
+  // (GM_setValue, если он выдан скрипту, иначе localStorage) под ключом storeKey.
+  // Запоминается ближайший угол экрана и отступ от него, поэтому при изменении
+  // размера окна кнопка держится своего угла и не уезжает за край.
+  // Клик после перетаскивания не срабатывает. Alt+клик — вернуть кнопку на место.
+  //   opts.exclude — селектор внутренних элементов, за которые не тащим (например, меню).
+  // ---------------------------------------------------------------------------
+  function makeDraggable(el, storeKey, opts) {
+    opts = opts || {};
+    if (!el || el.__dragInit) return;
+    el.__dragInit = true;
+    var THRESHOLD = 5, MARGIN = 4;
+    var hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
+    var load = function () {
+      try {
+        var raw = hasGM ? GM_getValue(storeKey, null) : localStorage.getItem(storeKey);
+        var p = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : null;
+        return p && typeof p.dx === 'number' && typeof p.dy === 'number' ? p : null;
+      } catch (e) { return null; }
+    };
+    var save = function (p) {
+      try {
+        var s = p ? JSON.stringify(p) : null;
+        if (hasGM) GM_setValue(storeKey, s);
+        else if (s) localStorage.setItem(storeKey, s);
+        else localStorage.removeItem(storeKey);
+      } catch (e) { /* хранилище недоступно — просто не запоминаем */ }
+    };
+    var initial = { left: el.style.left, top: el.style.top, right: el.style.right, bottom: el.style.bottom };
+    var clamp = function (v, max) { return Math.max(MARGIN, Math.min(v, Math.max(MARGIN, max - MARGIN))); };
+    var place = function (left, top) {
+      var r = el.getBoundingClientRect();
+      el.style.left = clamp(left, window.innerWidth - r.width) + 'px';
+      el.style.top = clamp(top, window.innerHeight - r.height) + 'px';
+      el.style.right = 'auto';
+      el.style.bottom = 'auto';
+    };
+    var dragging = false;
+    var apply = function () {
+      if (dragging) return;
+      var p = load();
+      if (!p) return;
+      var r = el.getBoundingClientRect();
+      if (!r.width && !r.height) return; // скрыта — разместим, когда появится
+      place(p.h === 'right' ? window.innerWidth - r.width - p.dx : p.dx,
+            p.v === 'bottom' ? window.innerHeight - r.height - p.dy : p.dy);
+    };
+    var toAnchor = function () {
+      var r = el.getBoundingClientRect();
+      var right = window.innerWidth - r.right, bottom = window.innerHeight - r.bottom;
+      return {
+        h: r.left <= right ? 'left' : 'right', dx: Math.round(Math.max(0, r.left <= right ? r.left : right)),
+        v: r.top <= bottom ? 'top' : 'bottom', dy: Math.round(Math.max(0, r.top <= bottom ? r.top : bottom)),
+      };
+    };
+
+    var start = null, suppressClick = false, prevUserSelect = '';
+    el.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 || e.altKey) return;
+      if (opts.exclude && e.target.closest && e.target.closest(opts.exclude)) return;
+      var r = el.getBoundingClientRect();
+      start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top, id: e.pointerId };
+      dragging = false;
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', finish, true);
+      window.addEventListener('pointercancel', finish, true);
+    });
+    var onMove = function (e) {
+      if (!start || e.pointerId !== start.id) return;
+      var dx = e.clientX - start.x, dy = e.clientY - start.y;
+      if (!dragging) {
+        if (Math.abs(dx) < THRESHOLD && Math.abs(dy) < THRESHOLD) return;
+        dragging = true;
+        prevUserSelect = document.body.style.userSelect;
+        document.body.style.userSelect = 'none';
+        el.style.cursor = 'grabbing';
+      }
+      e.preventDefault();
+      place(start.left + dx, start.top + dy);
+    };
+    var finish = function (e) {
+      if (!start || (e && e.pointerId !== start.id)) return;
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', finish, true);
+      window.removeEventListener('pointercancel', finish, true);
+      if (dragging) {
+        suppressClick = true;
+        setTimeout(function () { suppressClick = false; }, 0);
+        document.body.style.userSelect = prevUserSelect;
+        el.style.cursor = '';
+        save(toAnchor());
+      }
+      start = null;
+      dragging = false;
+    };
+    // Глушим клик, который браузер шлёт после перетаскивания, и Alt+клик (сброс позиции).
+    window.addEventListener('click', function (e) {
+      if (!el.contains(e.target)) return;
+      if (suppressClick) {
+        suppressClick = false;
+        e.preventDefault(); e.stopImmediatePropagation();
+      } else if (e.altKey) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        save(null);
+        el.style.left = initial.left; el.style.top = initial.top;
+        el.style.right = initial.right; el.style.bottom = initial.bottom;
+      }
+    }, true);
+
+    window.addEventListener('resize', apply);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(apply).observe(el);
+    apply();
+  }
+
   function initSettingsPanel() {
     addStyle('th-helper-settings-style', `
       #th-settings-btn {
@@ -7094,6 +7211,7 @@
     btn.title = 'Настройки Team Helper';
     btn.textContent = '⚙';
     document.body.appendChild(btn);
+    makeDraggable(btn, 'th-settings-btn-pos');
 
     const rowsHtml = Object.keys(FEATURE_LABELS).map(name => `
       <label class="th-settings-row">
