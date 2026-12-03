@@ -6373,7 +6373,7 @@
         progressBox = document.createElement('div');
         progressBox.id = 'bulk-approve-beta-progress';
         progressBox.style.cssText = [
-          'position:fixed', 'right:20px', 'bottom:70px', 'z-index:999998',
+          'position:fixed', 'right:20px', 'bottom:150px', 'z-index:999998',
           'background:rgba(28,28,30,.92)', 'color:#fff', 'padding:10px 14px',
           'border-radius:8px', 'font-family:system-ui,Arial,sans-serif',
           'font-size:13px', 'line-height:1.5', 'max-width:340px',
@@ -7534,6 +7534,8 @@
       menuPanel.style.right = toRight ? 'auto' : '0';
     }
     menuPanel.style.display = open ? 'flex' : 'none';
+    // Открытое меню — поверх соседних плавающих кнопок (Limits, другая версия Bulk Approve)
+    if (menuPanel.parentElement) menuPanel.parentElement.style.zIndex = open ? '2147483646' : '999999';
     menuBtn.textContent = open ? 'Bulk Approve BETA ▾' : 'Bulk Approve BETA ▴';
     menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
@@ -7712,7 +7714,7 @@
     container.id = 'bulk-approve-beta-buttons';
     Object.assign(container.style, {
       position: 'fixed',
-      bottom: '20px',
+      bottom: '62px', // над стабильной версией: обе могут стоять одновременно
       right: '20px',
       zIndex: 999999,
       display: 'flex',
