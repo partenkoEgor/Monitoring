@@ -157,6 +157,7 @@ function createPage({ which = process.env.TARGET || 'beta', tickets, onScreen, b
     storageTrace: [],     // снимки памяти списка после каждого Apply в окне Edit
     listQueries: [],      // запросы списка, которые скрипт отправил сам (fetch)
     saves: [],            // запросы сохранения, которые дошли до «сервера»
+    historyQueries: [],   // запросы истории тикета (Состояние тикетов, Date of ticket update)
     dupChecks: [],        // запросы проверки дубля, которые скрипт отправил сам
     dupInFlight: 0,       // сколько проверок дубля идёт прямо сейчас
     dupMaxInFlight: 0,    // и сколько шло одновременно максимум
@@ -213,6 +214,23 @@ function createPage({ which = process.env.TARGET || 'beta', tickets, onScreen, b
   if (behaviour.listApi) {
     w.fetch = async (url, init = {}) => {
       await new Promise((r) => setTimeout(r, 2));
+      // История тикета — как окно History: форма ticketId=…&is_iframe=1,
+      // ответ { success, data: [{ dateEdit, … }] }. t.history — даты записей
+      // (по умолчанию одна запись), t.historyFails — ответить 500
+      if (String(url).includes('paymentsupporthistory')) {
+        const id = new URLSearchParams(String(init.body || '')).get('ticketId');
+        site.historyQueries.push(id);
+        const t = site.tickets.get(id);
+        if (site.behaviour.sessionExpired) {
+          return textResponse(200, '<!DOCTYPE html><html><body>Login</body></html>');
+        }
+        if (t && t.historyFails) return textResponse(500, 'Server Error');
+        const dates = t ? (t.history || ['2026-12-01 10:00:00']) : [];
+        return textResponse(200, JSON.stringify({
+          success: true,
+          data: dates.map((dateEdit) => ({ dateEdit, nameExternalStatus: t.externalStatus })),
+        }));
+      }
       let body = {};
       try { body = JSON.parse(init.body); } catch (e) { /* не наш запрос */ }
       // Проверка «занята ли транзакция» — как у окна Edit после ввода номера
@@ -259,6 +277,8 @@ function createPage({ which = process.env.TARGET || 'beta', tickets, onScreen, b
             idUser: t.userId || 1810634943,
             nameCountry: t.country || 'Algeria',
             nameSubagent: t.subagent || 'Miruca BaridiMob Algeria',
+            nameRef: t.referral == null ? 'ref_1x' : t.referral,
+            nameAgent: t.agent == null ? 'Agent One' : t.agent,
             department: 'Mena Leads 1X',
             walletAccountNumber: '00799999004063893970',
             numberWallet: t.userWallet || '01080969968',
