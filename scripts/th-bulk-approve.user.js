@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         TH Management — Bulk Approve Tickets (225)
 // @namespace    th-management-bulk-approve
-// @version      3.5.0
-// @description  Открывает каждый видимый тикет и переводит его в целевой статус, нажав Apply: "Bulk Approve (225)" — для тикетов с External Status "Approved (M)" выставляет "225 Approved by agent" (перед прогоном можно вставить список Ticket ID, и тогда скрипт сам подставляет их в фильтр страницы пачками по 100, либо нажать «Запустить по экрану» и работать с тем, что уже выведено); "Bulk Response (239)" — для тикетов, у которых транзакция в статусе rejected, а External Status — один из семи (The money has not been sent, cancel it (M); Adjust the payout amount (M); 185; 191; 199; 203; 238), выставляет "239 Response to user (M)" (если в списке Amount = 0, сумма берётся из колонки Transaction Amount и вписывается числом в поле Amount by receipt, после чего скрипт проверяет, что она действительно сохранилась; если взять нечего или сумма не сохранилась — тикет выносится в отдельный список). Колонки ищутся по названию в шапке таблицы (с резервным номером на случай, если названия не найдены). Ловит swal2-окна (кроме "OK!") и выводит список тикет-Transaction ID в финальном alert для ручной проверки на дубликаты. В конце показывает итоговое окно, из которого можно скопировать таблицу «Ticket ID / Transaction ID / Amount» для учёта. В сводке видно, сколько обработанных тикетов были свежими, а сколько зависшими (по колонке Processing Date). Третий режим — «по списку (225)»: оператор приносит список «Ticket ID → Transaction ID», скрипт вписывает номер транзакции в тикеты, у которых он пуст, и закрывает их как 225; с включённым автопилотом он сам подставляет тикеты из списка в фильтр страницы пачками по 100 и нажимает Apply, пока список не кончится. Есть кнопка СТОП.
+// @version      3.6.0
+// @description  Открывает каждый видимый тикет и переводит его в целевой статус, нажав Apply: "Bulk Approve (225)" — для тикетов с External Status "Approved (M)" выставляет "225 Approved by agent" (перед прогоном можно вставить список Ticket ID, и тогда скрипт сам подставляет их в фильтр страницы пачками по 100, либо нажать «Запустить по экрану» и работать с тем, что уже выведено); "Bulk Response (239)" — для тикетов, у которых транзакция в статусе rejected, а External Status — один из семи (The money has not been sent, cancel it (M); Adjust the payout amount (M); 185; 191; 199; 203; 238), выставляет "239 Response to user (M)" (если в списке Amount = 0, сумма берётся из колонки Transaction Amount и вписывается числом в поле Amount by receipt, после чего скрипт проверяет, что она действительно сохранилась; если взять нечего или сумма не сохранилась — тикет выносится в отдельный список). С 3.6.0 режим 239 берёт и тикеты SMP (те же статусы без «(M)») и ставит им "70 Response to user". Колонки ищутся по названию в шапке таблицы (с резервным номером на случай, если названия не найдены). Ловит swal2-окна (кроме "OK!") и выводит список тикет-Transaction ID в финальном alert для ручной проверки на дубликаты. В конце показывает итоговое окно, из которого можно скопировать таблицу «Ticket ID / Transaction ID / Amount» для учёта. В сводке видно, сколько обработанных тикетов были свежими, а сколько зависшими (по колонке Processing Date). Третий режим — «по списку (225)»: оператор приносит список «Ticket ID → Transaction ID», скрипт вписывает номер транзакции в тикеты, у которых он пуст, и закрывает их как 225; с включённым автопилотом он сам подставляет тикеты из списка в фильтр страницы пачками по 100 и нажимает Apply, пока список не кончится. Отдельные пункты меню «Проверка Agent's files» и «Состояние тикетов» только читают: показывают состояние тикетов по списку и выгружают его в Excel. Есть кнопка СТОП.
 // @match        https://th-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://managment.io/en/admin/backoffice/paymentsupport*
 // @match        https://my-managment.com/en/admin/backoffice/paymentsupport*
@@ -208,6 +208,16 @@
         '199 Request statement for payout (M)',
         '203 Sent (M)',
         '238 Revision needed (M)',
+        // Те же по смыслу статусы у тикетов SMP (с 0.34): названия те же, но
+        // без «(M)» и со своими кодами; «Sent» и «Revision needed» у SMP —
+        // 52 и 81 вместо 203 и 238
+        '43 Limit reached on the recipient side',
+        "46 Recipient's details are not correct",
+        '50 Request statement for payout',
+        '52 Sent',
+        '53 The money has not been sent, cancel it',
+        '38 Adjust the payout amount',
+        '81 Revision needed',
       ],
       // Обязательное условие: транзакция должна быть отклонена. Один External
       // Status этого не гарантирует — например «203 Sent (M)» стоит и у
@@ -215,12 +225,21 @@
       // Если колонки Transaction Status на экране нет, прогон не начнётся:
       // проверить условие нечем, а обрабатывать «на авось» тут слишком дорого.
       requiredTransactionStatus: 'rejected',
-      searchTerm: '239',
-      statusMatch: (text) => {
-        const t = text.trim().toLowerCase();
-        return t.includes('239') && t.includes('response to user');
-      },
-      targetStatusLabel: '239 Response to user (M)',
+      // Ищем по общей части названия: у BT M и у SMP «Response to user» свой
+      searchTerm: 'Response to user',
+      // Цели (с 0.34): тикету BT M — «239 Response to user (M)», тикету SMP —
+      // «70 Response to user». Совпадение точное: «… Response to user
+      // (limit)» и подобные не подходят. Какую из двух брать, решает
+      // «семейство» тикета: статус с «(M)» → цель с «(M)», без — без.
+      targetStatuses: [
+        { name: '239 Response to user (M)', id: 219 },
+        { name: '70 Response to user', id: 331 },
+      ],
+      statusMatch: (text) =>
+        ['239 Response to user (M)', '70 Response to user'].some(
+          (name) => normStatusName(name) === normStatusName(text)
+        ),
+      targetStatusLabel: '239 Response to user (M) / 70 Response to user (SMP)',
       // «239 Response to user (M)» = id 219 в списке статусов сайта
       saveStatusId: 219,
       // У части тикетов 239 в колонке Amount стоит 0. Раньше их просто
@@ -286,6 +305,8 @@
     // в режиме по списку такой тикет попадает в список «посмотреть глазами».
     'wrong-external-status': 'External Status тикета не подходит для этого режима — не трогали',
     'not-in-list': 'тикета нет в поданном списке — не трогали',
+    'target-family-mismatch':
+      'в окне Edit нет «Response to user» для типа этого тикета (BT M — «239 … (M)», SMP — «70 …») — ничего не меняли',
     'transaction-id-mismatch':
       'Transaction ID уже заполнен, и не тем номером, что в списке — ничего не меняли, нужна ручная проверка',
     'no-transaction-id-field': 'в окне нет поля Transaction ID — вписать некуда',
@@ -540,10 +561,14 @@
   // ------------------------------------------------------------------
   let saveGuard = null; // { ticketId, statusId, expectedTx, seen, response, blocked }
 
-  function armSaveGuard(ticketId, workflow, expectedTx) {
+  function armSaveGuard(ticketId, workflow, expectedTx, statusIdOverride) {
     saveGuard = {
       ticketId: String(ticketId),
       statusId: String(workflow.saveStatusId),
+      // У Bulk Response для BT M и SMP id статуса выбран по тикету — только он
+      statusIds: (statusIdOverride != null ? [statusIdOverride] : [workflow.saveStatusId]).map((id) =>
+        String(id)
+      ),
       expectedTx: expectedTx == null || expectedTx === '' ? null : String(expectedTx),
       seen: [],
       response: null,
@@ -616,10 +641,10 @@
       return block(`уходило сохранение тикета ${requestId || '(пусто)'}, а в работе тикет ${g.ticketId}`);
     }
     const statusId = readRequestField(body, 'externalStatusId');
-    if (String(statusId).trim() !== g.statusId) {
+    if (!g.statusIds.includes(String(statusId).trim())) {
       return block(
         `тикет ${g.ticketId}: уходил статус с id ${statusId == null ? '(нет поля)' : statusId}, ` +
-        `а нужен id ${g.statusId}`
+        `а нужен id ${g.statusIds.join(' или ')}`
       );
     }
     if (g.expectedTx !== null) {
@@ -666,6 +691,23 @@
   // Через этот запрос скрипт только ЧИТАЕТ. Закрытие тикета по-прежнему идёт
   // через окно Edit со всеми проверками.
   // ------------------------------------------------------------------
+  // Статус из «семейства» BT M — с «(M)» в конце названия
+  function isMStatus(value) {
+    return /\(m\)\s*$/i.test(String(value == null ? '' : value).trim());
+  }
+
+  function normStatusName(value) {
+    return unifyApostrophes(value).replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  // Апострофы бывают разные: у одних статусов сайта «Recipient's», у
+  // других — «Recipient’s» (типографский, например у SMP). По смыслу это
+  // один и тот же статус, поэтому при сравнении все виды апострофа и
+  // одиночной кавычки считаются одним (с 0.36).
+  function unifyApostrophes(value) {
+    return String(value == null ? '' : value).replace(/[\u2018\u2019\u201A\u201B\u02BC\u02B9\u0060\u00B4\u2032]/g, "'");
+  }
+
   let listRequestTemplate = null; // { url, body, headers, capturedAt }
 
   function headersToObject(h) {
@@ -793,6 +835,23 @@
         transactionId: r.idTransaction == null ? '' : String(r.idTransaction).trim(),
         // Нужен проверке дублей: сайт спрашивает о транзакции с её типом
         paymentTypeId: r.idTypePayment == null ? null : String(r.idTypePayment).trim(),
+        // Колонка Agent's files — для кнопки проверки (с 0.20). undefined —
+        // поля в ответе нет вовсе: это не «пусто», а «не знаю».
+        agentFiles: 'documentsExternal' in r ? (r.documentsExternal == null ? '' : String(r.documentsExternal)) : undefined,
+        // Для файла Excel проверки Agent's files (с 0.21)
+        country: String(r.nameCountry == null ? '' : r.nameCountry).trim(),
+        userId: r.idUser == null ? '' : String(r.idUser).trim(),
+        subagent: String(r.nameSubagent == null ? '' : r.nameSubagent).trim(),
+        // Колонка Transaction status таблицы — поле status; на всякий случай
+        // запасное transactionStatusName
+        txStatus: String(r.status || r.transactionStatusName || '').trim(),
+        department: String(r.department == null ? '' : r.department).trim(),
+        agentWallet: String(r.walletAccountNumber == null ? '' : r.walletAccountNumber).trim(),
+        userWallet: String(r.numberWallet == null ? '' : r.numberWallet).trim(),
+        // Inside comment (с 0.22)
+        insideComment: String(r.commentSupport == null ? '' : r.commentSupport).trim(),
+        // Колонка Type (с 0.25) — по ней видно VIP. undefined — поля в ответе нет
+        userType: 'userType' in r ? String(r.userType == null ? '' : r.userType).trim() : undefined,
       }))
       .filter((r) => r.ticketId !== '');
     return { kind: 'ok', rows, hasMore: !!(json.otherData && json.otherData.hasMore) };
@@ -1533,7 +1592,7 @@
   // тикета. Потери точности тут нет: два статуса с одинаковым текстом и
   // разными кодами по этой колонке всё равно не различить.
   function normalizeExternalStatus(value) {
-    return String(value == null ? '' : value)
+    return unifyApostrophes(value)
       .toLowerCase()
       .replace(/\s+/g, ' ')
       .trim()
@@ -2024,16 +2083,24 @@
     }
   }
 
+  // label — название поля или несколько вариантов названия (с 0.35)
   function findFieldGroup(modal, label) {
+    const labels = [].concat(label).map((l) => l.toLowerCase());
     const groups = modal.querySelectorAll('.form-add .input-group');
     for (const g of groups) {
       const titleEl = g.querySelector(':scope > span.title, :scope > [class*="title"]');
-      if (titleEl && titleEl.textContent.trim().toLowerCase().startsWith(label.toLowerCase())) {
+      const title = titleEl ? titleEl.textContent.trim().toLowerCase() : '';
+      if (title && labels.some((l) => title.startsWith(l))) {
         return g;
       }
     }
     return null;
   }
+
+  // Поле суммы по чеку в окне Edit. У BT M оно подписано «Amount by
+  // receipt»; сайт в тексте ошибки называет его «Amount on receipt» — на
+  // случай такой подписи (например, у тикетов SMP, с 0.35) понимаем обе.
+  const AMOUNT_RECEIPT_LABELS = ['Amount by receipt', 'Amount on receipt'];
 
   // Пытается аккуратно закрыть открытую модалку кнопкой Cancel (используется при остановке)
   function tryCancelModal() {
@@ -2181,7 +2248,7 @@
         group = await waitFor(() => findFieldGroup(modal, fieldLabel));
       } catch (e) {
         if (e instanceof StopSignal) throw e;
-        return { verdict: 'unverified', note: `в окне проверки нет поля ${fieldLabel}` };
+        return { verdict: 'unverified', note: `в окне проверки нет поля ${[].concat(fieldLabel).join(' / ')}` };
       }
 
       const readStored = () => {
@@ -2226,7 +2293,7 @@
     return verifyFieldSaved({
       ticketId,
       workflow,
-      fieldLabel: 'Amount by receipt',
+      fieldLabel: AMOUNT_RECEIPT_LABELS,
       expected: expectedAmount,
       readFromRow: (row) => {
         const amount = getAmountFromRow(row);
@@ -2791,7 +2858,7 @@
     if (amountToFill) {
       let amountGroup;
       try {
-        amountGroup = await waitFor(() => findFieldGroup(modal, 'Amount by receipt'));
+        amountGroup = await waitFor(() => findFieldGroup(modal, AMOUNT_RECEIPT_LABELS));
       } catch (e) {
         if (e instanceof StopSignal) throw e;
         console.warn(
@@ -2961,7 +3028,32 @@
 
     checkStop();
 
-    const targetOption = optionsList[0];
+    // Две цели (Bulk Response для BT M и SMP, с 0.34): берём ту, что одного
+    // «семейства» с текущим статусом тикета — с «(M)» или без. Нет такой в
+    // окне — ничего не трогаем: ставить SMP-тикету статус BT M (или наоборот)
+    // нельзя, а защита сохранения такое и не пропустила бы.
+    let targetOption = optionsList[0];
+    let targetStatusId = null;
+    if (workflow.targetStatuses) {
+      const familyM = isMStatus(externalStatus);
+      targetOption = optionsList.find((o) => isMStatus(o.textContent) === familyM) || null;
+      const target = targetOption
+        ? workflow.targetStatuses.find((t) => normStatusName(t.name) === normStatusName(targetOption.textContent))
+        : null;
+      if (!target) {
+        console.warn(
+          `[BulkApprove/${workflow.id}] Тикет ${ticketId}: в окне нет «Response to user» для ` +
+          `${familyM ? 'BT M (с «(M)»)' : 'SMP (без «(M)»)'} — ничего не меняю.`
+        );
+        return failTicket(ticketId, workflow, {
+          ticketId,
+          status: 'skipped',
+          reason: 'target-family-mismatch',
+          externalStatus,
+        });
+      }
+      targetStatusId = target.id;
+    }
 
     fireClick(targetOption);
     await interruptibleSleep(CONFIG.stepDelay);
@@ -3005,7 +3097,7 @@
       workflow.fillTransactionIdFromList && currentListPairs
         ? currentListPairs.get(String(ticketId))
         : null;
-    const guard = armSaveGuard(ticketId, workflow, expectedTx);
+    const guard = armSaveGuard(ticketId, workflow, expectedTx, targetStatusId);
     try {
       setProgress({ action: 'жму Apply' });
       fireClick(applyBtn);
@@ -5577,12 +5669,24 @@
   // Номера, состоящие только из цифр, пишем числом с форматом «0»: так Excel
   // не ставит зелёные треугольники «число как текст» и не превращает длинный
   // номер в 2,39E+10. Дольше 15 цифр Excel число не удержит — такое и всё
-  // нецифровое пишем текстом.
+  // нецифровое пишем текстом. Номер с ведущим нулём (кошельки вида
+  // 01080969968) тоже текстом: числом он потерял бы этот ноль.
   function xlsxCell(ref, value, style) {
+    // Формула с уже посчитанным значением: { f: 'SUM(B2:B3)', v: 5 } — Excel
+    // покажет число сразу и пересчитает, если строки на листе поправят
+    if (value && typeof value === 'object' && 'f' in value) {
+      return `<c r="${ref}" s="${style.number}"><f>${xmlEscape(value.f)}</f><v>${Number(value.v) || 0}</v></c>`;
+    }
     const v = value == null ? '' : String(value);
     if (v === '') return `<c r="${ref}" s="${style.text}"/>`;
-    if (/^\d{1,15}$/.test(v)) return `<c r="${ref}" s="${style.number}"><v>${v}</v></c>`;
-    return `<c r="${ref}" s="${style.text}" t="inlineStr"><is><t>${xmlEscape(v)}</t></is></c>`;
+    if (/^(0|[1-9]\d{0,14})$/.test(v)) return `<c r="${ref}" s="${style.number}"><v>${v}</v></c>`;
+    // Текст из тикета (комментарии) может нести служебные символы, которых
+    // XML не допускает: с ними Excel не откроет файл вовсе. Выкидываем их и
+    // режем по пределу ячейки Excel (32 767 символов).
+    const clean = v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').slice(0, 32767);
+    // Пробелы по краям и переносы строк Excel сохраняет только с этой пометкой
+    const keep = /^\s|\s$|\n/.test(clean) ? ' xml:space="preserve"' : '';
+    return `<c r="${ref}" s="${style.text}" t="inlineStr"><is><t${keep}>${xmlEscape(clean)}</t></is></c>`;
   }
 
   // Один лист: шапка, затем по две строки на дубль. Колонка A — наш тикет и
@@ -5683,6 +5787,176 @@
     ]);
   }
 
+  // Буква колонки Excel по номеру с нуля: 0 → A, 25 → Z, 26 → AA
+  function xlsxColumn(n) {
+    let out = '';
+    for (let i = n + 1; i > 0; i = Math.floor((i - 1) / 26)) {
+      out = String.fromCharCode(65 + ((i - 1) % 26)) + out;
+    }
+    return out;
+  }
+
+  // Имя листа по правилам Excel: до 31 символа, без []:*?/\ и уникальное
+  function xlsxSheetNames(names) {
+    const used = new Set();
+    return names.map((raw) => {
+      const base = (String(raw || '').replace(/[\[\]:*?\/\\]/g, ' ').replace(/\s+/g, ' ').trim() || 'Без страны')
+        .slice(0, 31)
+        .replace(/^'+|'+$/g, '') || 'Лист';
+      let name = base;
+      for (let k = 2; used.has(name.toLowerCase()); k++) {
+        const tail = ` (${k})`;
+        name = base.slice(0, 31 - tail.length) + tail;
+      }
+      used.add(name.toLowerCase());
+      return name;
+    });
+  }
+
+  // Книга из нескольких листов: [{ name, header: [...], widths: [...], rows: [[...], ...],
+  // side? }]. Шапка жирная и закреплена, на основной таблице автофильтр. Стили —
+  // как у файла дублей.
+  //
+  // side — таблица справа от основной через один пустой столбец (сводка):
+  // { header: [...], widths: [...], rows: [[...]], boldLastRow? }. Её строки идут
+  // в те же строки листа, что и основная таблица, начиная с шапки.
+  function buildSheetsXlsx(sheets) {
+    const style = { header: 1, number: 2, text: 3 };
+    const names = xlsxSheetNames(sheets.map((sh) => sh.name));
+    const sheetXml = sheets.map((sh) => {
+      const lastCol = xlsxColumn(Math.max(0, sh.header.length - 1));
+      const side = sh.side || null;
+      const sideStart = sh.header.length + 1; // один пустой столбец между таблицами
+      const sideCells = (values, r, isHeader, isBold) =>
+        values
+          .map((v, c) =>
+            xlsxCell(`${xlsxColumn(sideStart + c)}${r}`, v, isHeader || (isBold && typeof v !== 'object')
+              ? { text: style.header, number: style.number }
+              : style)
+          )
+          .join('');
+      const total = Math.max(sh.rows.length, side ? side.rows.length : 0);
+      const rows = [
+        `<row r="1">${sh.header.map((h, c) => xlsxCell(`${xlsxColumn(c)}1`, h, { text: style.header })).join('')}` +
+          (side ? sideCells(side.header, 1, true) : '') +
+          '</row>',
+      ];
+      for (let i = 0; i < total; i++) {
+        const r = i + 2;
+        const main = sh.rows[i] ? sh.rows[i].map((v, c) => xlsxCell(`${xlsxColumn(c)}${r}`, v, style)).join('') : '';
+        const extra =
+          side && side.rows[i]
+            ? sideCells(side.rows[i], r, false, side.boldLastRow && i === side.rows.length - 1)
+            : '';
+        rows.push(`<row r="${r}">${main}${extra}</row>`);
+      }
+      const widths = [...(sh.widths || [])];
+      if (side) {
+        while (widths.length < sideStart) widths.push(4);
+        (side.widths || []).forEach((w) => widths.push(w));
+      }
+      const cols = widths
+        .map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`)
+        .join('');
+      return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+        (cols ? `<cols>${cols}</cols>` : '') +
+        `<sheetData>${rows.join('')}</sheetData>` +
+        `<autoFilter ref="A1:${lastCol}${sh.rows.length + 1}"/>` +
+        '</worksheet>'
+      );
+    });
+    const styles =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>' +
+      '<font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+      '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+      '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>' +
+      '<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/><diagonal/></border></borders>' +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="4">' +
+      '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+      '<xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1"/>' +
+      '<xf numFmtId="1" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>' +
+      '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>' +
+      '</cellXfs>' +
+      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
+      '</styleSheet>';
+    const ws = (i) => `xl/worksheets/sheet${i + 1}.xml`;
+    return buildZip([
+      {
+        name: '[Content_Types].xml',
+        text:
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+          '<Default Extension="xml" ContentType="application/xml"/>' +
+          '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+          sheets
+            .map((_, i) => `<Override PartName="/${ws(i)}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`)
+            .join('') +
+          '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+          '</Types>',
+      },
+      {
+        name: '_rels/.rels',
+        text:
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+          '</Relationships>',
+      },
+      {
+        name: 'xl/workbook.xml',
+        text:
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+          'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' +
+          names.map((n, i) => `<sheet name="${xmlEscape(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('') +
+          '</sheets>' +
+          // Автофильтру Excel нужно скрытое имя на каждом листе
+          '<definedNames>' +
+          sheets
+            .map(
+              (sh, i) =>
+                `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">` +
+                `'${xmlEscape(names[i].replace(/'/g, "''"))}'!$A$1:$${xlsxColumn(Math.max(0, sh.header.length - 1))}$${sh.rows.length + 1}` +
+                '</definedName>'
+            )
+            .join('') +
+          '</definedNames></workbook>',
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        text:
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          sheets
+            .map(
+              (_, i) =>
+                `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`
+            )
+            .join('') +
+          `<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
+          '</Relationships>',
+      },
+      ...sheetXml.map((text, i) => ({ name: ws(i), text })),
+      { name: 'xl/styles.xml', text: styles },
+    ]);
+  }
+
+  function stampedFileName(prefix) {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return (
+      `${prefix}_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
+      `_${pad(d.getHours())}-${pad(d.getMinutes())}.xlsx`
+    );
+  }
+
   function duplicatesFileName() {
     const d = new Date();
     const pad = (n) => String(n).padStart(2, '0');
@@ -5703,6 +5977,511 @@
     link.remove();
     // Сразу отзывать нельзя: часть браузеров ещё не успела начать загрузку
     setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  // ------------------------------------------------------------------
+  // ПРОВЕРКА AGENT'S FILES (с 0.20).
+  //
+  // Отдельная кнопка, которая только ЧИТАЕТ: по списку Ticket ID (или по
+  // тикетам на экране) спрашивает сайт тем же запросом списка, что и
+  // проверка до прогона, и делит тикеты на «Agent's files пусто» и
+  // «заполнено». Окна Edit не открываются, в тикетах ничего не меняется,
+  // память списков прогонов не трогается.
+  // ------------------------------------------------------------------
+
+  // Что лежит в колонке Agent's files (documentsExternal). Сайт отдаёт её
+  // HTML-ссылками на файлы, как соседнюю колонку файлов поддержки; на случай
+  // другого вида понимаем и JSON-массив, и просто текст.
+  function parseAgentFiles(raw) {
+    if (raw === undefined) return { state: 'missing', count: 0, names: [] };
+    const text = String(raw).trim();
+    if (text === '' || text === '[]' || text.toLowerCase() === 'null') {
+      return { state: 'empty', count: 0, names: [] };
+    }
+    const baseName = (v) => String(v).split('/').pop().trim();
+    if (text.startsWith('[')) {
+      try {
+        const list = JSON.parse(text);
+        if (Array.isArray(list)) {
+          const names = list.map((x) => baseName(typeof x === 'string' ? x : JSON.stringify(x))).filter(Boolean);
+          return names.length > 0
+            ? { state: 'filled', count: names.length, names }
+            : { state: 'empty', count: 0, names: [] };
+        }
+      } catch (e) {
+        /* не JSON — разбираем как HTML/текст ниже */
+      }
+    }
+    const anchors = text.match(/<a\b[\s\S]*?<\/a>/gi) || [];
+    if (anchors.length > 0) {
+      const names = anchors.map((a) => baseName(a.replace(/<[^>]*>/g, ''))).filter(Boolean);
+      return { state: 'filled', count: anchors.length, names };
+    }
+    const plain = text.replace(/<[^>]*>/g, '').trim();
+    return plain === ''
+      ? { state: 'empty', count: 0, names: [] }
+      : { state: 'filled', count: 1, names: [baseName(plain)] };
+  }
+
+  // Окно проверки: список Ticket ID или «по экрану», ход проверки, ошибки.
+  // Закрывается само, когда готов отчёт. Общее у двух кнопок, которые только
+  // читают: проверки Agent's files (с 0.20) и состояния тикетов (с 0.30) —
+  // у них свои заголовок, подсказка и отчёт.
+  function runAgentFilesCheck() {
+    runSiteCheck({
+      title: "Проверка Agent's files",
+      hint:
+        "Скрипт только читает: спросит сайт о каждом тикете и разделит их на «Agent's files пусто» " +
+        'и «заполнено». Окна Edit не открываются, в тикетах ничего не меняется. Вставь список ' +
+        'Ticket ID — по одному в строке — или проверь тикеты, которые сейчас на экране.',
+      logName: "Проверка Agent's files",
+      onDone: showAgentFilesReport,
+    });
+  }
+
+  function runTicketStateCheck() {
+    runSiteCheck({
+      title: 'Состояние тикетов',
+      hint:
+        'Скрипт только читает: спросит сайт о каждом тикете и покажет его текущее состояние — ' +
+        "External Status, Transaction ID, Inside comment, Agent's files, User ID и субагента — " +
+        'с файлом Excel. Окна Edit не открываются, в тикетах ничего не меняется. Вставь список ' +
+        'Ticket ID — по одному в строке — или проверь тикеты, которые сейчас на экране.',
+      logName: 'Состояние тикетов',
+      onDone: showTicketStateReport,
+    });
+  }
+
+  function runSiteCheck({ title: titleText, hint: hintText, logName, onDone }) {
+    if (state.isRunning) return;
+    // Номера тикетов с экрана читаются по карте колонок — она должна быть свежей
+    refreshColumnIndexMap();
+    const existing = document.querySelector('.bulk-approve-check-overlay');
+    if (existing) existing.remove();
+
+    let busy = false;
+    let closed = false;
+    const overlay = document.createElement('div');
+    // Не .modal_wrap и не .swal2-popup — см. окно ввода списка
+    overlay.className = 'bulk-approve-check-overlay';
+    overlay.style.cssText = [
+      'position:fixed', 'inset:0', 'z-index:2147483600',
+      'background:rgba(0,0,0,.5)', 'display:flex',
+      'align-items:center', 'justify-content:center', 'padding:20px',
+    ].join(';');
+    const panel = document.createElement('div');
+    panel.style.cssText = [
+      'background:#fff', 'color:#222', 'border-radius:8px',
+      'box-shadow:0 10px 40px rgba(0,0,0,.35)', 'max-width:640px', 'width:100%',
+      'max-height:90vh', 'display:flex', 'flex-direction:column',
+      'font-family:system-ui,Arial,sans-serif', 'font-size:14px', 'line-height:1.45',
+    ].join(';');
+    const body = document.createElement('div');
+    body.style.cssText = 'padding:18px 20px;overflow:auto;flex:1';
+    const title = document.createElement('div');
+    title.textContent = titleText;
+    title.style.cssText = 'font-weight:600;font-size:16px;margin-bottom:6px';
+    const hint = document.createElement('div');
+    hint.style.cssText = 'color:#555;margin-bottom:10px';
+    hint.textContent = hintText;
+    const area = document.createElement('textarea');
+    area.rows = 10;
+    area.placeholder = '22708318\n22707583';
+    area.style.cssText = [
+      'width:100%', 'box-sizing:border-box', 'font-family:Consolas,monospace',
+      'font-size:13px', 'padding:8px', 'border:1px solid #ccc', 'border-radius:4px',
+      'resize:vertical', 'white-space:pre',
+    ].join(';');
+    const status = document.createElement('div');
+    status.className = 'bulk-approve-check-status';
+    status.style.cssText = 'margin-top:10px;white-space:pre-wrap;color:#555';
+    body.appendChild(title);
+    body.appendChild(hint);
+    body.appendChild(area);
+    body.appendChild(status);
+
+    const footer = document.createElement('div');
+    footer.style.cssText =
+      'padding:12px 20px;border-top:1px solid #eee;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap';
+    const mkBtn = (text, primary) => {
+      const b = document.createElement('button');
+      b.textContent = text;
+      b.style.cssText = [
+        'padding:8px 18px', 'border-radius:4px', 'font-size:14px', 'cursor:pointer',
+        primary ? 'border:none;background:#6A5ACD;color:#fff' : 'border:1px solid #bbb;background:#f5f5f5',
+      ].join(';');
+      return b;
+    };
+    const cancelBtn = mkBtn('Отмена', false);
+    const screenIds = () => getTicketRows().map((r) => getTicketIdFromRow(r)).filter(Boolean);
+    const screenBtn = mkBtn(`Проверить экран (${screenIds().length})`, false);
+    screenBtn.className = 'bulk-approve-check-screen';
+    const listBtn = mkBtn('Проверить список', true);
+    listBtn.className = 'bulk-approve-check-list';
+    footer.appendChild(cancelBtn);
+    footer.appendChild(screenBtn);
+    footer.appendChild(listBtn);
+    panel.appendChild(body);
+    panel.appendChild(footer);
+    overlay.appendChild(panel);
+
+    const close = () => {
+      closed = true;
+      document.removeEventListener('keydown', onKey);
+      overlay.remove();
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !busy) close();
+    };
+    document.addEventListener('keydown', onKey);
+    cancelBtn.addEventListener('click', close); // во время проверки — прерывает её
+
+    const setBusy = (on) => {
+      busy = on;
+      [screenBtn, listBtn, area].forEach((el) => {
+        el.disabled = on;
+        el.style.opacity = on ? '0.5' : '1';
+      });
+    };
+    const say = (text, color) => {
+      status.textContent = text;
+      status.style.color = color || '#555';
+    };
+
+    const check = async (ids, sourceLabel) => {
+      if (ids.length === 0) {
+        say('Проверять нечего.', '#B00020');
+        return;
+      }
+      if (!siteQueryAvailable()) {
+        say('Проверка через сайт в этом браузере недоступна.', '#B00020');
+        return;
+      }
+      setBusy(true);
+      const cancelled = () => closed;
+      try {
+        if (!listRequestTemplate) say('Нажимаю Apply на странице, чтобы подхватить запрос сайта…');
+        const hasTemplate = await ensureListRequestTemplate(cancelled);
+        if (cancelled()) return;
+        if (!hasTemplate) {
+          say('Не удалось подхватить запрос, которым страница грузит таблицу. Нажми Apply у фильтров и попробуй снова.', '#B00020');
+          return;
+        }
+        say(`Проверяю на сайте… 0 из ${ids.length}`);
+        const res = await queryTicketsOnSite(ids, {
+          isCancelled: cancelled,
+          onProgress: (done, total) => {
+            if (!cancelled()) say(`Проверяю на сайте… ${done} из ${total}`);
+          },
+        });
+        if (cancelled()) return;
+        if (!res.ok) {
+          say(
+            res.expired
+              ? `СЕССИЯ ИСТЕКЛА: сайт вместо данных отвечает страницей входа (${res.detail}). Обнови страницу и войди заново.`
+              : `Проверка не удалась: ${res.detail}.`,
+            '#B00020'
+          );
+          return;
+        }
+        close();
+        onDone(ids, res.rows, sourceLabel);
+      } catch (e) {
+        console.error(`[BulkApprove] ${logName}: проверка упала:`, e);
+        if (!closed) say(`Проверка упала: ${(e && e.message) || e}`, '#B00020');
+      } finally {
+        if (!closed) setBusy(false);
+      }
+    };
+
+    screenBtn.addEventListener('click', () => {
+      if (!busy) check(screenIds(), 'тикеты на экране');
+    });
+    listBtn.addEventListener('click', () => {
+      if (busy) return;
+      const parsed = parseTicketIdList(area.value);
+      if (parsed.badLines.length > 0) {
+        say(
+          `Не разобрал строк: ${parsed.badLines.length}\n` +
+            parsed.badLines.slice(0, 10).map((b) => `  строка ${b.line}: ${b.why} — «${b.text}»`).join('\n'),
+          '#B00020'
+        );
+        return;
+      }
+      check([...parsed.pairs.keys()], 'список');
+    });
+
+    document.body.appendChild(overlay);
+    area.focus();
+  }
+
+  function showAgentFilesReport(ids, rows, sourceLabel) {
+    const empty = [];
+    const filled = [];
+    const missing = [];
+    const notFound = [];
+    ids.forEach((id) => {
+      const row = rows.get(id);
+      if (!row) {
+        notFound.push(id);
+        return;
+      }
+      const files = parseAgentFiles(row.agentFiles);
+      if (files.state === 'empty') empty.push(id);
+      else if (files.state === 'filled') filled.push({ ticketId: id, ...files });
+      else missing.push(id);
+    });
+    window.__bulkApproveAgentFiles = { empty, filled, missing, notFound };
+
+    const lines = [
+      "ПРОВЕРКА AGENT'S FILES",
+      `Проверено: ${ids.length} (${sourceLabel})`,
+      `  • Agent's files пусто: ${empty.length}`,
+      `  • Agent's files заполнено: ${filled.length}`,
+    ];
+    if (notFound.length > 0) {
+      lines.push(
+        `  • сайт не нашёл по фильтру: ${notFound.length} — проверь, не стоит ли на странице ` +
+          'ещё какой-то фильтр (даты, статус, отдел)'
+      );
+    }
+    if (missing.length > 0) {
+      lines.push(
+        `  • ⚠ колонки Agent's files нет в ответе сайта: ${missing.length} — про эти тикеты ` +
+          'скрипт ничего не знает; включи колонку в настройках таблицы и проверь снова'
+      );
+    }
+    lines.push('', 'Скрипт только читал — в тикетах ничего не менялось.');
+
+    const blocks = [];
+    if (empty.length > 0) {
+      blocks.push({ label: `Agent's files ПУСТО (${empty.length}) — Ticket ID:`, text: empty.join('\n') });
+    }
+    if (filled.length > 0) {
+      blocks.push({
+        label: `Agent's files заполнено (${filled.length}) — Ticket ID, файлов, файлы:`,
+        text: filled.map((f) => `${f.ticketId}\t${f.count}\t${f.names.join(', ')}`).join('\n'),
+      });
+    }
+    if (notFound.length > 0) {
+      blocks.push({ label: `Сайт не нашёл (${notFound.length}) — Ticket ID:`, text: notFound.join('\n') });
+    }
+    if (missing.length > 0) {
+      blocks.push({ label: `Нет колонки в ответе (${missing.length}) — Ticket ID:`, text: missing.join('\n') });
+    }
+    // Файлы Excel (с 0.23 — два): все найденные сайтом тикеты и только те,
+    // где Agent's files пусто. Структура одна: по листу на страну, те же колонки.
+    const found = ids.filter((id) => rows.has(id));
+    const filesNote = (row) => {
+      const f = parseAgentFiles(row.agentFiles);
+      if (f.state === 'empty') return 'пусто';
+      if (f.state === 'missing') return 'нет данных';
+      return `${f.count} ${pluralRu(f.count, 'файл', 'файла', 'файлов')}`;
+    };
+    // VIP — по колонке Type тикета (с 0.25): «VIP» в названии типа пользователя
+    // (VIP, VIP-Casino, VIP-Hybrid). Не VIP — пустая ячейка (с 0.27)
+    const vipNote = (row) => {
+      if (row.userType === undefined) return 'нет данных';
+      return /\bvip\b/i.test(row.userType) ? 'VIP' : '';
+    };
+    const workbookFor = (ticketIds) => {
+      const byCountry = new Map();
+      ticketIds.forEach((id) => {
+        const row = rows.get(id);
+        const country = row.country || 'Без страны';
+        if (!byCountry.has(country)) byCountry.set(country, []);
+        byCountry.get(country).push([
+          id,
+          row.externalStatus,
+          row.userId,
+          vipNote(row),
+          row.subagent,
+          row.insideComment,
+          row.transactionId,
+          // Статус — только когда транзакция в тикете есть
+          row.transactionId ? row.txStatus : '',
+          row.department,
+          row.agentWallet,
+          row.userWallet,
+          filesNote(row),
+        ]);
+      });
+      const countries = [...byCountry.keys()].sort((a, b) => a.localeCompare(b));
+      // Сводка справа: сколько тикетов у каждого субагента на этом листе и
+      // сколько из них VIP (с 0.26; «Итого» — VIP по всему гео).
+      // Числа — формулами по колонкам «Субагент» (E) и «VIP» (D): поправят
+      // строки — сводка пересчитается. Точное сравнение через SUMPRODUCT, а не
+      // COUNTIF: в COUNTIF символы * ? и > в названии считались бы шаблоном.
+      const header = [
+        'Ticket ID', 'External Status', 'User ID', 'VIP', 'Субагент', 'Inside comment',
+        'Transaction ID', 'Статус транзакции', 'Департамент', 'Кошелёк агента',
+        'Кошелёк пользователя', "Agent's files",
+      ];
+      // Буквы колонок — от ширины основной таблицы: добавят колонку — формулы не съедут
+      const subIdx = header.indexOf('Субагент');
+      const subCol = xlsxColumn(subIdx);
+      const nameCol = xlsxColumn(header.length + 1);
+      const countCol = xlsxColumn(header.length + 2);
+      const vipIdx = header.indexOf('VIP');
+      const vipCol = xlsxColumn(vipIdx);
+      const vipCountCol = xlsxColumn(header.length + 3);
+      const subagentSummary = (sheetRows) => {
+        const last = sheetRows.length + 1;
+        const range = `$${subCol}$2:$${subCol}$${last}`;
+        const vipRange = `$${vipCol}$2:$${vipCol}$${last}`;
+        const counts = new Map();
+        const vips = new Map();
+        sheetRows.forEach((r) => {
+          const key = r[subIdx] || '';
+          counts.set(key, (counts.get(key) || 0) + 1);
+          if (r[vipIdx] === 'VIP') vips.set(key, (vips.get(key) || 0) + 1);
+        });
+        const ordered = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+        const rowsOut = ordered.map(([name, count], i) => {
+          const at = i + 2;
+          const match = name ? `(${range}=${nameCol}${at})` : `(${range}="")`;
+          return [
+            name || '(без субагента)',
+            { f: `SUMPRODUCT(--${match})`, v: count },
+            { f: `SUMPRODUCT(${match}*(${vipRange}="VIP"))`, v: vips.get(name) || 0 },
+          ];
+        });
+        const end = ordered.length + 1;
+        const vipTotal = sheetRows.filter((r) => r[vipIdx] === 'VIP').length;
+        rowsOut.push([
+          'Итого',
+          { f: `SUM(${countCol}2:${countCol}${end})`, v: sheetRows.length },
+          { f: `SUM(${vipCountCol}2:${vipCountCol}${end})`, v: vipTotal },
+        ]);
+        return { header: ['Субагент', 'Тикетов', 'из них VIP'], widths: [34, 10, 11], rows: rowsOut, boldLastRow: true };
+      };
+      return {
+        tickets: ticketIds.length,
+        countries: countries.length,
+        build: () =>
+          buildSheetsXlsx(
+            countries.map((country) => ({
+              name: country,
+              header,
+              widths: [14, 26, 14, 8, 32, 30, 18, 18, 22, 24, 24, 14],
+              rows: byCountry.get(country),
+              side: subagentSummary(byCountry.get(country)),
+            }))
+          ),
+      };
+    };
+    const describe = (wb) =>
+      `${wb.tickets} ${pluralRu(wb.tickets, 'тикет', 'тикета', 'тикетов')}, ` +
+      `${wb.countries} ${pluralRu(wb.countries, 'страна', 'страны', 'стран')}`;
+    const options = { downloads: [] };
+    if (found.length > 0) {
+      const all = workbookFor(found);
+      options.downloads.push({
+        kind: 'all',
+        label: `Excel: все (${describe(all)})`,
+        fileName: () => stampedFileName('agents-files_vse'),
+        build: all.build,
+      });
+    }
+    // Только «пусто»: тикеты без колонки в ответе сюда не идут — про них неизвестно
+    if (empty.length > 0) {
+      const none = workbookFor(empty);
+      options.downloads.push({
+        kind: 'empty',
+        label: `Excel: без файлов (${describe(none)})`,
+        fileName: () => stampedFileName('agents-files_bez-faylov'),
+        build: none.build,
+      });
+    }
+    showReportWindow(lines.join('\n'), blocks, options);
+  }
+
+  // ------------------------------------------------------------------
+  // СОСТОЯНИЕ ТИКЕТОВ (с 0.30).
+  //
+  // Кнопка, которая только ЧИТАЕТ: по списку Ticket ID (или по экрану)
+  // спрашивает сайт тем же запросом списка и показывает, в каком тикет
+  // состоянии сейчас, — с файлом Excel. Строки идут в порядке списка;
+  // тикеты, которых сайт не нашёл, тоже попадают в файл — с пометкой.
+  // ------------------------------------------------------------------
+  function showTicketStateReport(ids, rows, sourceLabel) {
+    const found = ids.filter((id) => rows.has(id));
+    const notFound = ids.filter((id) => !rows.has(id));
+    const filesNote = (row) => {
+      const f = parseAgentFiles(row.agentFiles);
+      if (f.state === 'empty') return 'пусто';
+      if (f.state === 'missing') return 'нет данных';
+      return `${f.count} ${pluralRu(f.count, 'файл', 'файла', 'файлов')}`;
+    };
+    const header = [
+      'Ticket ID', 'External Status', 'Transaction ID', 'Inside comment',
+      "Agent's files", 'User ID', 'Субагент',
+    ];
+    const tableRows = ids.map((id) => {
+      const row = rows.get(id);
+      if (!row) return [id, 'сайт не нашёл по фильтру', '', '', '', '', ''];
+      return [
+        id, row.externalStatus, row.transactionId, row.insideComment,
+        filesNote(row), row.userId, row.subagent,
+      ];
+    });
+    window.__bulkApproveTicketState = tableRows.map((r) =>
+      Object.fromEntries(header.map((h, i) => [h, r[i]]))
+    );
+
+    const byStatus = countByStatus(found.map((id) => ({ externalStatus: rows.get(id).externalStatus })));
+    const withTx = found.filter((id) => rows.get(id).transactionId !== '').length;
+    const states = found.map((id) => parseAgentFiles(rows.get(id).agentFiles).state);
+    const filesFilled = states.filter((st) => st === 'filled').length;
+    const filesEmpty = states.filter((st) => st === 'empty').length;
+    const filesMissing = states.filter((st) => st === 'missing').length;
+    const lines = [
+      'СОСТОЯНИЕ ТИКЕТОВ',
+      `Проверено: ${ids.length} (${sourceLabel}), сайт нашёл: ${found.length}`,
+    ];
+    if (notFound.length > 0) {
+      lines.push(
+        `  • сайт не нашёл по фильтру: ${notFound.length} — проверь, не стоит ли на странице ` +
+          'ещё какой-то фильтр (даты, статус, отдел)'
+      );
+    }
+    if (found.length > 0) {
+      lines.push('', 'External Status:');
+      byStatus.forEach(([name, count]) => lines.push(`  • ${name || '(пусто)'}: ${count}`));
+      lines.push(
+        '',
+        `Transaction ID: заполнен ${withTx}, пусто ${found.length - withTx}`,
+        `Agent's files: есть файлы ${filesFilled}, пусто ${filesEmpty}` +
+          (filesMissing > 0 ? `, нет данных ${filesMissing} (колонки нет в ответе сайта)` : '')
+      );
+    }
+    lines.push('', 'Скрипт только читал — в тикетах ничего не менялось.');
+
+    // Та же таблица текстом — вставить в свою таблицу без файла
+    const tsvCell = (v) => String(v == null ? '' : v).replace(/[\t\r\n]+/g, ' ').trim();
+    const blocks = [{
+      label: `Таблица (${ids.length}) — ${header.join(', ')}:`,
+      text: tableRows.map((r) => r.map(tsvCell).join('\t')).join('\n'),
+    }];
+    if (notFound.length > 0) {
+      blocks.push({ label: `Сайт не нашёл (${notFound.length}) — Ticket ID:`, text: notFound.join('\n') });
+    }
+
+    const options = {
+      downloads: [{
+        kind: 'state',
+        label: `Excel (${ids.length} ${pluralRu(ids.length, 'тикет', 'тикета', 'тикетов')})`,
+        fileName: () => stampedFileName('sostoyanie-tiketov'),
+        build: () =>
+          buildSheetsXlsx([{
+            name: 'Тикеты',
+            header,
+            widths: [14, 28, 18, 40, 14, 14, 32],
+            rows: tableRows,
+          }]),
+      }],
+    };
+    showReportWindow(lines.join('\n'), blocks, options);
   }
 
   function showReportWindow(reportText, copyBlocks, options) {
@@ -5771,6 +6550,31 @@
         });
         footer.appendChild(downloadBtn);
       }
+
+      // Другие файлы Excel к отчёту: [{ kind, label, fileName, build: () => Blob }]
+      const downloads = (options && options.downloads) || [];
+      downloads.forEach((download) => {
+        const fileBtn = document.createElement('button');
+        fileBtn.className =
+          'bulk-approve-report-download' +
+          (download.kind ? ` bulk-approve-report-download-${download.kind}` : '');
+        fileBtn.textContent = download.label;
+        fileBtn.style.cssText = [
+          'padding:8px 20px', 'border:none', 'border-radius:4px',
+          'background:#E8590C', 'color:#fff', 'font-size:14px', 'font-weight:600',
+          'cursor:pointer', 'box-shadow:0 2px 6px rgba(232,89,12,.4)',
+        ].join(';');
+        fileBtn.addEventListener('click', () => {
+          try {
+            downloadBlob(download.build(), download.fileName());
+          } catch (e) {
+            console.error('[BulkApprove] Не удалось собрать файл Excel:', e);
+            alert('Не удалось собрать файл Excel — подробности в консоли (F12). Данные есть в блоках для копирования ниже.');
+          }
+        });
+        footer.appendChild(fileBtn);
+      });
+
 
       const closeBtn = document.createElement('button');
       closeBtn.textContent = 'Закрыть';
@@ -6040,11 +6844,11 @@
     });
 
     // Пункт меню: белая плашка с цветной полосой слева — цвет режима
-    startBtns = WORKFLOWS.map((workflow, idx) => {
+    const makeItem = (id, label, color, action, logName) => {
       const btn = document.createElement('button');
-      btn.id = idx === 0 ? 'bulk-approve-btn' : `bulk-approve-btn-${workflow.id}`;
+      btn.id = id;
       btn.type = 'button';
-      btn.textContent = workflow.buttonLabel;
+      btn.textContent = label;
       Object.assign(btn.style, {
         display: 'block',
         width: '100%',
@@ -6052,7 +6856,7 @@
         background: '#fff',
         color: '#172B4D',
         border: '1px solid #DFE1E6',
-        borderLeft: `5px solid ${workflow.buttonColor}`,
+        borderLeft: `5px solid ${color}`,
         borderRadius: '6px',
         fontSize: '13px',
         fontWeight: '600',
@@ -6065,14 +6869,46 @@
       btn.addEventListener('click', () => {
         if (btn.disabled) return;
         setMenuOpen(false);
-        runBulkApprove(workflow).catch((e) => {
-          stopKeepalive();
-          console.error(`[BulkApprove/${workflow.id}] Fatal error:`, e);
-        });
+        try {
+          const ret = action();
+          if (ret && typeof ret.catch === 'function') {
+            ret.catch((e) => {
+              stopKeepalive();
+              console.error(`[BulkApprove] ${logName}: Fatal error:`, e);
+            });
+          }
+        } catch (e) {
+          console.error(`[BulkApprove] ${logName}:`, e);
+        }
       });
       menuPanel.appendChild(btn);
       return btn;
-    });
+    };
+
+    startBtns = WORKFLOWS.map((workflow, idx) =>
+      makeItem(
+        idx === 0 ? 'bulk-approve-btn' : `bulk-approve-btn-${workflow.id}`,
+        workflow.buttonLabel,
+        workflow.buttonColor,
+        () => runBulkApprove(workflow),
+        workflow.id
+      )
+    );
+
+    // Проверки, которые только читают (Agent's files и состояние тикетов,
+    // с 3.6.0). Во время прогона недоступны, как и запуск: работают
+    // с фильтром страницы. Отделены от прогонов чертой.
+    const divider = document.createElement('div');
+    Object.assign(divider.style, { borderTop: '1px solid #DFE1E6', margin: '2px 0' });
+    menuPanel.appendChild(divider);
+    startBtns.push(
+      makeItem('bulk-approve-btn-agent-files', "Проверка Agent's files", '#6A5ACD',
+        runAgentFilesCheck, "Проверка Agent's files")
+    );
+    startBtns.push(
+      makeItem('bulk-approve-btn-ticket-state', 'Состояние тикетов', '#4F6D8F',
+        runTicketStateCheck, 'Состояние тикетов')
+    );
 
     menuBtn = document.createElement('button');
     menuBtn.id = 'bulk-approve-menu-btn';

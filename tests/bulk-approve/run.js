@@ -589,7 +589,6 @@ const scenarios = {
 
   async 25() {
     console.log("\n[25] Проверка Agent's files — только читает, делит на пусто/заполнено (0.20)");
-    if (!IS_BETA) return console.log('  — только бета');
     const { tickets, ids } = makeTickets(6);
     tickets[ids[1]].agentFiles = ['BTDocuments/1/PaymentReferences/a1.png'];
     tickets[ids[1]].country = 'Egypt';
@@ -610,7 +609,7 @@ const scenarios = {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const waitFor = async (fn) => { for (let i = 0; i < 500; i++) { const v = fn(); if (v) return v; await sleep(10); } return null; };
     const openReport = async (clickWhat, text) => {
-      [...d.querySelectorAll('button')].find((b) => b.textContent === "BETA Проверка Agent's files").click();
+      [...d.querySelectorAll('button')].find((b) => b.textContent === `${LABEL}Проверка Agent's files`).click();
       const ov = await waitFor(() => d.querySelector(`.${prefix}-check-overlay`));
       if (text !== undefined) ov.querySelector('textarea').value = text;
       ov.querySelector(`.${prefix}-check-${clickWhat}`).click();
@@ -807,7 +806,6 @@ const scenarios = {
 
   async 27() {
     console.log('\n[27] Состояние тикетов — только читает: статус, Transaction ID, Inside comment, Agent\'s files, User ID, субагент + Excel (0.30)');
-    if (!IS_BETA) return console.log('  — только бета');
     const { tickets, ids } = makeTickets(4);
     tickets[ids[0]].txId = '24085716901';
     tickets[ids[0]].insideComment = 'старый // Sent to agent';
@@ -823,7 +821,7 @@ const scenarios = {
     const { d, w, site, prefix } = page;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const waitFor = async (fn) => { for (let i = 0; i < 500; i++) { const v = fn(); if (v) return v; await sleep(10); } return null; };
-    [...d.querySelectorAll('button')].find((b) => b.textContent === 'BETA Состояние тикетов').click();
+    [...d.querySelectorAll('button')].find((b) => b.textContent === `${LABEL}Состояние тикетов`).click();
     const ov = await waitFor(() => d.querySelector(`.${prefix}-check-overlay`));
     check('окно со своим заголовком', ov && /Состояние тикетов/.test(ov.textContent), ov && ov.textContent);
     // Порядок списка намеренно не по возрастанию — в файле он должен сохраниться
@@ -871,38 +869,38 @@ const scenarios = {
 
   async 28() {
     console.log('\n[28] Кнопки — в меню за одной компактной кнопкой; СТОП во время прогона отдельно (0.31)');
-    if (!IS_BETA) return console.log('  — только бета');
     const { tickets, ids, listText } = makeTickets(2);
     const page = createPage({ tickets, onScreen: ['19999999'] });
-    const { d, w } = page;
-    const menuBtn = d.getElementById('bulk-approve-beta-menu-btn');
-    const menu = d.getElementById('bulk-approve-beta-menu');
+    const { d, w, prefix: P } = page;
+    const MENU = IS_BETA ? 'Bulk Approve BETA' : 'Bulk Approve';
+    const menuBtn = d.getElementById(`${P}-menu-btn`);
+    const menu = d.getElementById(`${P}-menu`);
     check('одна кнопка меню, меню закрыто', menuBtn && menu && menu.style.display === 'none' &&
-      menuBtn.textContent === 'Bulk Approve BETA ▴');
+      menuBtn.textContent === `${MENU} ▴`);
     const items = [...menu.querySelectorAll('button')].map((b) => b.id);
-    check('в меню все 7 действий с прежними id', items.join(',') ===
-      ['bulk-approve-beta-btn', 'bulk-approve-beta-btn-239', 'bulk-approve-beta-btn-225-list',
-        'bulk-approve-beta-btn-sfp', 'bulk-approve-beta-btn-status-list',
-        'bulk-approve-beta-btn-agent-files', 'bulk-approve-beta-btn-ticket-state'].join(','),
-      items.join(','));
+    const expected = IS_BETA
+      ? ['btn', 'btn-239', 'btn-225-list', 'btn-sfp', 'btn-status-list', 'btn-agent-files', 'btn-ticket-state']
+      : ['btn', 'btn-239', 'btn-225-list', 'btn-agent-files', 'btn-ticket-state'];
+    check(`в меню все ${expected.length} действий с прежними id`,
+      items.join(',') === expected.map((x) => `${P}-${x}`).join(','), items.join(','));
     menuBtn.click();
-    check('клик открывает меню', menu.style.display === 'flex' && menuBtn.textContent === 'Bulk Approve BETA ▾');
+    check('клик открывает меню', menu.style.display === 'flex' && menuBtn.textContent === `${MENU} ▾`);
     d.body.click();
     check('клик мимо закрывает', menu.style.display === 'none');
     menuBtn.click();
     d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
     check('Esc закрывает', menu.style.display === 'none');
     menuBtn.click();
-    d.getElementById('bulk-approve-beta-btn-ticket-state').click();
+    d.getElementById(`${P}-btn-ticket-state`).click();
     check('выбор пункта закрывает меню и открывает окно',
-      menu.style.display === 'none' && !!d.querySelector('.bulk-approve-beta-check-overlay'));
-    d.querySelector('.bulk-approve-beta-check-overlay').remove();
+      menu.style.display === 'none' && !!d.querySelector(`.${P}-check-overlay`));
+    d.querySelector(`.${P}-check-overlay`).remove();
 
     // Во время прогона: меню не открывается, СТОП виден
     let during = null;
     page.site.behaviour.onApplied = () => {
       if (during) return;
-      const stop = d.getElementById('bulk-approve-beta-stop-btn');
+      const stop = d.getElementById(`${P}-stop-btn`);
       during = { menuDisabled: menuBtn.disabled, stopShown: stop.style.display !== 'none' };
       menuBtn.click();
       during.menuOpened = menu.style.display !== 'none';
@@ -911,7 +909,7 @@ const scenarios = {
     check('во время прогона: меню заблокировано, СТОП виден',
       during && during.menuDisabled && during.stopShown && !during.menuOpened, JSON.stringify(during));
     check('после прогона: меню снова доступно, СТОП спрятан',
-      !menuBtn.disabled && d.getElementById('bulk-approve-beta-stop-btn').style.display === 'none');
+      !menuBtn.disabled && d.getElementById(`${P}-stop-btn`).style.display === 'none');
   },
 
   async 29() {
@@ -1067,7 +1065,6 @@ const scenarios = {
 
   async 32() {
     console.log('\n[32] Bulk Response для SMP: те же статусы без «(M)» → «70 Response to user» (id 331), BT M → 239 (id 219) (0.34)');
-    if (!IS_BETA) return console.log('  — только бета');
     const { tickets, ids } = makeTickets(6);
     const set = (id, externalStatus, txStatus) => Object.assign(tickets[id], { externalStatus, txStatus, txId: '7' + id });
     set(ids[0], '203 Sent (M)', 'rejected');                               // BT M → 219
@@ -1085,7 +1082,7 @@ const scenarios = {
       },
     };
     const page = createPage({ tickets, onScreen: ['19999999', ...ids], behaviour });
-    [...page.d.querySelectorAll('button')].find((b) => b.textContent === 'BETA Bulk Response (239)').click();
+    [...page.d.querySelectorAll('button')].find((b) => b.textContent === `${LABEL}Bulk Response (239)`).click();
     const end = Date.now() + 30000;
     let report;
     while (!(report = page.d.querySelector(`.${page.prefix}-report-overlay`)) && Date.now() < end) {
@@ -1113,7 +1110,7 @@ const scenarios = {
       tickets: g.tickets, onScreen: ['19999999', ...g.ids],
       behaviour: { optionsFor: () => SMP_OPTIONS, saveTamper: (id, f) => { f.externalStatusId = '219'; } },
     });
-    [...pageG.d.querySelectorAll('button')].find((b) => b.textContent === 'BETA Bulk Response (239)').click();
+    [...pageG.d.querySelectorAll('button')].find((b) => b.textContent === `${LABEL}Bulk Response (239)`).click();
     const endG = Date.now() + 30000;
     let repG;
     while (!(repG = pageG.d.querySelector(`.${pageG.prefix}-report-overlay`)) && Date.now() < endG) {
@@ -1126,7 +1123,6 @@ const scenarios = {
 
   async 33() {
     console.log('\n[33] Bulk Response: Amount = 0 → сумма из Transaction Amount и у SMP, и у BT M; поле «Amount by/on receipt» (0.35)');
-    if (!IS_BETA) return console.log('  — только бета');
     const { tickets, ids } = makeTickets(4);
     const set = (id, externalStatus, extra) => Object.assign(tickets[id], { externalStatus, txStatus: 'rejected', txId: '7' + id }, extra);
     set(ids[0], '203 Sent (M)', { amount: '0', txAmount: '1500' });           // BT M, Amount = 0
@@ -1141,7 +1137,7 @@ const scenarios = {
         amountLabelFor: (id) => (id === ids[1] ? 'Amount on receipt' : undefined),
       },
     });
-    [...page.d.querySelectorAll('button')].find((b) => b.textContent === 'BETA Bulk Response (239)').click();
+    [...page.d.querySelectorAll('button')].find((b) => b.textContent === `${LABEL}Bulk Response (239)`).click();
     const end = Date.now() + 30000;
     let report;
     while (!(report = page.d.querySelector(`.${page.prefix}-report-overlay`)) && Date.now() < end) {
@@ -1163,7 +1159,6 @@ const scenarios = {
 
   async 34() {
     console.log('\n[34] Апостроф «’» вместо «\'» в статусе — тот же статус (0.36)');
-    if (!IS_BETA) return console.log('  — только бета');
     const { tickets, ids } = makeTickets(2);
     Object.assign(tickets[ids[0]], { externalStatus: 'Recipient’s details are not correct', txStatus: 'rejected', txId: '71' });      // SMP
     Object.assign(tickets[ids[1]], { externalStatus: '191 Recipient’s details are not correct (M)', txStatus: 'rejected', txId: '72' }); // BT M
@@ -1171,7 +1166,7 @@ const scenarios = {
       tickets, onScreen: ['19999999', ...ids],
       behaviour: { optionsFor: (id) => (id === ids[0] ? ['70 Response to user'] : ['239 Response to user (M)']) },
     });
-    [...page.d.querySelectorAll('button')].find((b) => b.textContent === 'BETA Bulk Response (239)').click();
+    [...page.d.querySelectorAll('button')].find((b) => b.textContent === `${LABEL}Bulk Response (239)`).click();
     const end = Date.now() + 30000;
     let report;
     while (!(report = page.d.querySelector(`.${page.prefix}-report-overlay`)) && Date.now() < end) {
