@@ -656,6 +656,7 @@ const scenarios = {
     check('блок «заполнено» — число и имена файлов',
       filledBlock && filledBlock.text === `${ids[1]}\t1\ta1.png\n${ids[3]}\t2\tb1.png, b2.pdf`, filledBlock && filledBlock.text);
     check('ничего не открывалось и не сохранялось', site.modalOpens.length === 0 && site.saves.length === 0);
+    check('историю тикетов не читает (это нужно только «Состоянию тикетов»)', site.historyQueries.length === 0, JSON.stringify(site.historyQueries));
 
     // Excel: 5 найденных тикетов, по листу на страну (страны по алфавиту)
     check('кнопка Excel «все»: 5 тикетов, 3 страны', r.downloadLabel === 'Excel: все (5 тикетов, 3 страны)', r.downloadLabel);
@@ -805,22 +806,27 @@ const scenarios = {
   },
 
   async 27() {
-    console.log('\n[27] Состояние тикетов — только читает: статус, Transaction ID, Inside comment, Agent\'s files, User ID, субагент + Excel (0.30)');
+    console.log('\n[27] Состояние тикетов — только читает: статус, Transaction ID, Inside comment, User ID, ГЕО, реферал, агент, субагент, Date of ticket update + Excel по статусам (0.30 / 0.39, 3.7.0)');
     const { tickets, ids } = makeTickets(4);
     tickets[ids[0]].txId = '24085716901';
     tickets[ids[0]].insideComment = 'старый // Sent to agent';
     tickets[ids[0]].agentFiles = ['BTDocuments/1/x/a1.png', 'BTDocuments/1/x/a2.pdf'];
     tickets[ids[0]].userId = 1737967889;
+    // В истории несколько записей — берётся самая свежая, а не первая
+    tickets[ids[0]].history = ['2026-11-30 09:00:00', '2026-12-02 18:45:10', '2026-12-01 12:00:00'];
     tickets[ids[1]].externalStatus = '209 Sent for processing (M)';
     tickets[ids[1]].subagent = 'Etisalat Sebring';
+    tickets[ids[1]].referral = '';
+    tickets[ids[1]].agent = 'Agent Two';
     tickets[ids[2]].insideComment = 'строка\tс табуляцией\nи переносом';
+    tickets[ids[2]].historyFails = true;
     const page = createPage({
       tickets, onScreen: ['19999999', ids[0]],
       behaviour: { listApi: true, hiddenFromFilter: [ids[3]] },
     });
     const { d, w, site, prefix } = page;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const waitFor = async (fn) => { for (let i = 0; i < 500; i++) { const v = fn(); if (v) return v; await sleep(10); } return null; };
+    const waitFor = async (fn) => { for (let i = 0; i < 1500; i++) { const v = fn(); if (v) return v; await sleep(10); } return null; };
     [...d.querySelectorAll('button')].find((b) => b.textContent === `${LABEL}Состояние тикетов`).click();
     const ov = await waitFor(() => d.querySelector(`.${prefix}-check-overlay`));
     check('окно со своим заголовком', ov && /Состояние тикетов/.test(ov.textContent), ov && ov.textContent);
@@ -832,17 +838,23 @@ const scenarios = {
     const text = rep ? rep.querySelector(`.${prefix}-report-text`).textContent : '';
     check('сводка: проверено 4, нашёл 3, не нашёл 1',
       /Проверено: 4 \(список\), сайт нашёл: 3/.test(text) && /сайт не нашёл по фильтру: 1/.test(text), text);
-    check('сводка: статусы, Transaction ID, Agent\'s files',
+    check('сводка: статусы, Transaction ID, Agent\'s files, история не загрузилась у 1',
       /Approved \(M\): 2/.test(text) && /209 Sent for processing \(M\): 1/.test(text) &&
-      /Transaction ID: заполнен 1, пусто 2/.test(text) && /Agent's files: есть файлы 1, пусто 2/.test(text), text);
+      /Transaction ID: заполнен 1, пусто 2/.test(text) && /Agent's files: есть файлы 1, пусто 2/.test(text) &&
+      /Date of ticket update: история не загрузилась у 1/.test(text), text);
+    check('история читалась только у найденных тикетов', [...new Set(site.historyQueries)].sort().join(',') === [ids[0], ids[1], ids[2]].sort().join(','),
+      JSON.stringify(site.historyQueries));
     const blocks = [...rep.querySelectorAll(`.${prefix}-report-copy`)].map((a) => a.value);
     const tsv = blocks[0].split('\n').map((l) => l.split('\t'));
-    check('таблица текстом — в порядке списка, 7 колонок',
-      tsv.length === 4 && tsv.map((r) => r[0]).join(',') === order.join(',') && tsv.every((r) => r.length === 7), blocks[0]);
-    check('строка тикета: статус, транзакция, комментарий, файлы, User ID, субагент',
-      tsv[1].join('|') === `${ids[0]}|Approved (M)|24085716901|старый // Sent to agent|2 файла|1737967889|Miruca BaridiMob Algeria`, tsv[1].join('|'));
-    check('табуляция и перенос в комментарии не ломают таблицу', tsv[0][3] === 'строка с табуляцией и переносом', tsv[0].join('|'));
-    check('не найденный — строкой с пометкой', tsv[2][1] === 'сайт не нашёл по фильтру', tsv[2].join('|'));
+    check('таблица текстом — в порядке списка, 10 колонок',
+      tsv.length === 4 && tsv.map((r) => r[0]).join(',') === order.join(',') && tsv.every((r) => r.length === 10), blocks[0]);
+    check('строка тикета: статус, транзакция, комментарий, User ID, ГЕО, реферал, агент, субагент, самая свежая дата истории',
+      tsv[1].join('|') === `${ids[0]}|Approved (M)|24085716901|старый // Sent to agent|1737967889|Algeria|ref_1x|Agent One|Miruca BaridiMob Algeria|2026-12-02 18:45:10`, tsv[1].join('|'));
+    check('пустой реферал — пусто, история по умолчанию',
+      tsv[3].join('|') === `${ids[1]}|209 Sent for processing (M)|||1810634943|Algeria||Agent Two|Etisalat Sebring|2026-12-01 10:00:00`, tsv[3].join('|'));
+    check('табуляция и перенос в комментарии не ломают таблицу; история не загрузилась — с пометкой',
+      tsv[0][3] === 'строка с табуляцией и переносом' && tsv[0][9] === 'история не загрузилась', tsv[0].join('|'));
+    check('не найденный — строкой с пометкой', tsv[2][1] === 'сайт не нашёл по фильтру' && tsv[2].length === 10, tsv[2].join('|'));
     check('ничего не открывалось и не сохранялось', site.modalOpens.length === 0 && site.saves.length === 0);
 
     const btn = rep.querySelector(`.${prefix}-report-download-state`);
@@ -856,15 +868,21 @@ const scenarios = {
     fs.writeFileSync(`${__dirname}/last-ticket-state.xlsx`, buf);
     const x = readStoredZip(buf);
     const sh = x['xl/worksheets/sheet1.xml'] || '';
+    const wb = x['xl/workbook.xml'] || '';
     check('имя файла', /^sostoyanie-tiketov_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}\.xlsx$/.test(site.downloads.at(-1) || ''), site.downloads.at(-1));
-    check('один лист «Тикеты», шапка по порядку',
-      /<sheet name="Тикеты" sheetId="1"/.test(x['xl/workbook.xml'] || '') &&
-      /<t>Ticket ID<\/t>.*<t>External Status<\/t>.*<t>Transaction ID<\/t>.*<t>Inside comment<\/t>.*<t>Agent's files<\/t>.*<t>User ID<\/t>.*<t>Субагент<\/t>/.test(sh), sh.slice(0, 1200));
+    check('листы: «Тикеты», по статусу от самого частого, «Сайт не нашёл»',
+      /<sheet name="Тикеты" sheetId="1".*<sheet name="Approved \(M\)" sheetId="2".*<sheet name="209 Sent for processing \(M\)" sheetId="3".*<sheet name="Сайт не нашёл" sheetId="4"/.test(wb), wb);
+    check('шапка по порядку',
+      /<t>Ticket ID<\/t>.*<t>External Status<\/t>.*<t>Transaction ID<\/t>.*<t>Inside comment<\/t>.*<t>User ID<\/t>.*<t>ГЕО<\/t>.*<t>Реферал<\/t>.*<t>Агент<\/t>.*<t>Субагент<\/t>.*<t>Date of ticket update<\/t>/.test(sh) &&
+      !/Agent's files/.test(sh), sh.slice(0, 1600));
     check('в файле 4 строки, первая — первый тикет списка',
       (sh.match(/<c r="A\d+"/g) || []).length === 5 && sh.includes(`<c r="A2" s="2"><v>${ids[2]}</v>`), sh);
-    check('в файле: транзакция числом, файлы и комментарий текстом',
-      sh.includes('<v>24085716901</v>') && sh.includes('<t>2 файла</t>') && sh.includes('<t>старый // Sent to agent</t>'), sh);
-    check('автофильтр на всю таблицу', sh.includes('<autoFilter ref="A1:G5"/>'), sh.slice(-200));
+    check('в файле: транзакция числом, комментарий и дата текстом',
+      sh.includes('<v>24085716901</v>') && sh.includes('<t>старый // Sent to agent</t>') && sh.includes('<t>2026-12-02 18:45:10</t>'), sh);
+    check('автофильтр на всю таблицу', sh.includes('<autoFilter ref="A1:J5"/>'), sh.slice(-200));
+    const sh2 = x['xl/worksheets/sheet2.xml'] || '';
+    check('лист Approved (M): 2 тикета в порядке списка',
+      (sh2.match(/<c r="A\d+"/g) || []).length === 3 && sh2.includes(`<c r="A2" s="2"><v>${ids[2]}</v>`) && sh2.includes(`<c r="A3" s="2"><v>${ids[0]}</v>`), sh2);
   },
 
   async 28() {
@@ -948,7 +966,7 @@ const scenarios = {
       /Transaction ID: заполнен 1, пусто 1/.test(text) && /Agent's files: есть файлы 1, пусто 1/.test(text), text);
     const tsv = rep.querySelector('.th-ticket-state-report-copy').value.split('\n').map((l) => l.split('\t'));
     check('таблица в порядке списка', tsv.map((r) => r[0]).join(',') === [ids[1], ids[0], ids[2]].join(',') &&
-      tsv[1].join('|') === `${ids[0]}|Approved (M)|24085716901|старый // Sent to agent|1 файл|1810634943|Miruca BaridiMob Algeria`,
+      tsv[1].join('|') === `${ids[0]}|Approved (M)|24085716901|старый // Sent to agent|1810634943|Algeria|ref_1x|Agent One|Miruca BaridiMob Algeria|2026-12-01 10:00:00`,
       tsv.map((r) => r.join('|')).join('\n'));
     check('запрос списка повторён самим скриптом', site.listQueries.length >= 1, JSON.stringify(site.listQueries.length));
     check('ничего не открывалось и не сохранялось', site.modalOpens.length === 0 && site.saves.length === 0);
@@ -962,7 +980,7 @@ const scenarios = {
     const sh = x['xl/worksheets/sheet1.xml'] || '';
     check('Excel: имя, лист, 3 строки, автофильтр',
       /^sostoyanie-tiketov_/.test(site.downloads.at(-1) || '') && /<sheet name="Тикеты"/.test(x['xl/workbook.xml'] || '') &&
-      (sh.match(/<c r="A\d+"/g) || []).length === 4 && sh.includes('<autoFilter ref="A1:G4"/>'), sh.slice(0, 600));
+      (sh.match(/<c r="A\d+"/g) || []).length === 4 && sh.includes('<autoFilter ref="A1:J4"/>'), sh.slice(0, 600));
 
     // Бета на той же странице по-прежнему работает: свой прогон, свой отчёт
     [...rep.querySelectorAll('button')].find((b) => b.textContent === 'Закрыть').click();

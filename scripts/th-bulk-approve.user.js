@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         TH Management — Bulk Approve Tickets (225)
 // @namespace    th-management-bulk-approve
-// @version      3.6.0
-// @description  Открывает каждый видимый тикет и переводит его в целевой статус, нажав Apply: "Bulk Approve (225)" — для тикетов с External Status "Approved (M)" выставляет "225 Approved by agent" (перед прогоном можно вставить список Ticket ID, и тогда скрипт сам подставляет их в фильтр страницы пачками по 100, либо нажать «Запустить по экрану» и работать с тем, что уже выведено); "Bulk Response (239)" — для тикетов, у которых транзакция в статусе rejected, а External Status — один из семи (The money has not been sent, cancel it (M); Adjust the payout amount (M); 185; 191; 199; 203; 238), выставляет "239 Response to user (M)" (если в списке Amount = 0, сумма берётся из колонки Transaction Amount и вписывается числом в поле Amount by receipt, после чего скрипт проверяет, что она действительно сохранилась; если взять нечего или сумма не сохранилась — тикет выносится в отдельный список). С 3.6.0 режим 239 берёт и тикеты SMP (те же статусы без «(M)») и ставит им "70 Response to user". Колонки ищутся по названию в шапке таблицы (с резервным номером на случай, если названия не найдены). Ловит swal2-окна (кроме "OK!") и выводит список тикет-Transaction ID в финальном alert для ручной проверки на дубликаты. В конце показывает итоговое окно, из которого можно скопировать таблицу «Ticket ID / Transaction ID / Amount» для учёта. В сводке видно, сколько обработанных тикетов были свежими, а сколько зависшими (по колонке Processing Date). Третий режим — «по списку (225)»: оператор приносит список «Ticket ID → Transaction ID», скрипт вписывает номер транзакции в тикеты, у которых он пуст, и закрывает их как 225; с включённым автопилотом он сам подставляет тикеты из списка в фильтр страницы пачками по 100 и нажимает Apply, пока список не кончится. Отдельные пункты меню «Проверка Agent's files» и «Состояние тикетов» только читают: показывают состояние тикетов по списку и выгружают его в Excel. Есть кнопка СТОП.
+// @version      3.7.0
+// @description  Открывает каждый видимый тикет и переводит его в целевой статус, нажав Apply: "Bulk Approve (225)" — для тикетов с External Status "Approved (M)" выставляет "225 Approved by agent" (перед прогоном можно вставить список Ticket ID, и тогда скрипт сам подставляет их в фильтр страницы пачками по 100, либо нажать «Запустить по экрану» и работать с тем, что уже выведено); "Bulk Response (239)" — для тикетов, у которых транзакция в статусе rejected, а External Status — один из семи (The money has not been sent, cancel it (M); Adjust the payout amount (M); 185; 191; 199; 203; 238), выставляет "239 Response to user (M)" (если в списке Amount = 0, сумма берётся из колонки Transaction Amount и вписывается числом в поле Amount by receipt, после чего скрипт проверяет, что она действительно сохранилась; если взять нечего или сумма не сохранилась — тикет выносится в отдельный список). С 3.6.0 режим 239 берёт и тикеты SMP (те же статусы без «(M)») и ставит им "70 Response to user". Колонки ищутся по названию в шапке таблицы (с резервным номером на случай, если названия не найдены). Ловит swal2-окна (кроме "OK!") и выводит список тикет-Transaction ID в финальном alert для ручной проверки на дубликаты. В конце показывает итоговое окно, из которого можно скопировать таблицу «Ticket ID / Transaction ID / Amount» для учёта. В сводке видно, сколько обработанных тикетов были свежими, а сколько зависшими (по колонке Processing Date). Третий режим — «по списку (225)»: оператор приносит список «Ticket ID → Transaction ID», скрипт вписывает номер транзакции в тикеты, у которых он пуст, и закрывает их как 225; с включённым автопилотом он сам подставляет тикеты из списка в фильтр страницы пачками по 100 и нажимает Apply, пока список не кончится. Отдельные пункты меню «Проверка Agent's files» и «Состояние тикетов» только читают: показывают состояние тикетов по списку (у «Состояния тикетов» — с ГЕО, рефералом, агентом и датой последнего обновления из истории тикета) и выгружают его в Excel. Есть кнопка СТОП.
 // @match        https://th-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://managment.io/en/admin/backoffice/paymentsupport*
 // @match        https://my-managment.com/en/admin/backoffice/paymentsupport*
@@ -125,6 +125,10 @@
     precheckMaxPages: 20,
     // Сколько ждать, пока страница отправит свой запрос после нажатия Apply
     precheckTemplateTimeout: 10000,
+    // Состояние тикетов, колонка Date of ticket update: сколько историй
+    // тикетов спрашивать одновременно и пауза между запросами потока (мс)
+    historyConcurrency: 2,
+    historyBetweenRequestsDelay: 200,
     // Проверка дублей до прогона (с 3.3): тот же запрос, которым окно Edit
     // спрашивает сайт, не занята ли транзакция, — сразу после ввода номера.
     // Ответ { data: { id: null } } — свободна, { data: { id: N } } — уже у
@@ -771,6 +775,14 @@
   // Статусы, при которых сайт просто перегружен и запрос стоит повторить
   const RETRYABLE_HTTP = [429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529];
 
+  // Колонки ГЕО, Реферал и Агент — поля nameCountry, nameRef и nameAgent.
+  // undefined — поля в ответе нет вовсе (колонка выключена в настройках
+  // таблицы): это не «пусто», а «нет данных».
+  function optionalText(r, key) {
+    if (!(key in r)) return undefined;
+    return r[key] == null ? '' : String(r[key]).trim();
+  }
+
   // Одна страница выдачи для набора Ticket ID. Возвращает:
   //   { kind: 'ok', rows, hasMore } — данные;
   //   { kind: 'expired', detail }   — вместо данных страница входа;
@@ -842,6 +854,11 @@
         country: String(r.nameCountry == null ? '' : r.nameCountry).trim(),
         userId: r.idUser == null ? '' : String(r.idUser).trim(),
         subagent: String(r.nameSubagent == null ? '' : r.nameSubagent).trim(),
+        // Для «Состояния тикетов»: ГЕО, Реферал, Агент (как в отдельном
+        // скрипте 1.2+). undefined — поля в ответе нет
+        geo: optionalText(r, 'nameCountry'),
+        referral: optionalText(r, 'nameRef'),
+        agent: optionalText(r, 'nameAgent'),
         // Колонка Transaction status таблицы — поле status; на всякий случай
         // запасное transactionStatusName
         txStatus: String(r.status || r.transactionStatusName || '').trim(),
@@ -886,6 +903,118 @@
       if (c < chunks.length - 1) await sleep(CONFIG.precheckBetweenRequestsDelay);
     }
     return { ok: true, rows };
+  }
+
+  // ИСТОРИЯ ТИКЕТА — колонка Date of ticket update.
+  //
+  // В выдаче списка этой даты нет, поэтому по каждому найденному тикету
+  // скрипт отдельно читает его историю — тем же запросом, что окно History
+  // (и In Progress Finder): POST /admin/backoffice/paymentsupporthistory.
+  // Берётся самая свежая запись истории — её dateEdit, колонка
+  // «Date of ticket update». Запрос только ЧИТАЕТ.
+  function historyHeaders() {
+    const h = {
+      'X-Requested-With': 'XMLHttpRequest',
+      Accept: 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
+    };
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    if (meta && meta.getAttribute('content')) h['X-CSRF-TOKEN'] = meta.getAttribute('content');
+    return h;
+  }
+
+  // Самая свежая дата среди строк истории. Формат сайта «2026-10-31 21:12:14»
+  // сравнивается как строка; если формат другой — берём первую строку
+  // (сайт отдаёт новые записи сверху).
+  function latestHistoryDate(data) {
+    const dates = (Array.isArray(data) ? data : [])
+      .map((r) => (r && r.dateEdit != null ? String(r.dateEdit).trim() : ''))
+      .filter(Boolean);
+    if (dates.length === 0) return '';
+    const iso = /^\d{4}-\d{2}-\d{2}/;
+    if (!dates.every((d) => iso.test(d))) return dates[0];
+    return dates.reduce((best, d) => (d > best ? d : best));
+  }
+
+  // { kind: 'ok', date } / { kind: 'expired' } / { kind: 'retry' | 'error', detail }
+  async function fetchHistoryDate(ticketId) {
+    let resp;
+    try {
+      resp = await window.__bulkApproveNativeFetch.call(window, '/admin/backoffice/paymentsupporthistory', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: historyHeaders(),
+        body: 'ticketId=' + encodeURIComponent(ticketId) + '&is_iframe=1',
+      });
+    } catch (e) {
+      return { kind: 'retry', detail: 'запрос не дошёл до сайта' };
+    }
+    let text = '';
+    try {
+      text = await resp.text();
+    } catch (e) {
+      return { kind: 'retry', detail: 'ответ сайта оборвался' };
+    }
+    if (resp.status === 401 || resp.status === 419) return { kind: 'expired' };
+    if (!resp.ok) {
+      return RETRYABLE_HTTP.includes(resp.status)
+        ? { kind: 'retry', detail: `сайт ответил ${resp.status}` }
+        : { kind: 'error', detail: `сайт ответил ${resp.status}` };
+    }
+    if (/^\s*</.test(text)) return { kind: 'expired' };
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch (e) {
+      return { kind: 'retry', detail: 'ответ сайта не читается' };
+    }
+    if (!json || json.success === false || !Array.isArray(json.data)) {
+      return { kind: 'error', detail: 'история пришла не в том виде' };
+    }
+    return { kind: 'ok', date: latestHistoryDate(json.data) };
+  }
+
+  // Даты по списку тикетов: Map ticketId → дата ('' — истории нет;
+  // HISTORY_FAILED — не загрузилась). { ok: true, dates } или
+  // { ok: false, expired | cancelled }.
+  const HISTORY_FAILED = 'история не загрузилась';
+  async function queryHistoryDates(ids, { onProgress, isCancelled } = {}) {
+    const dates = new Map();
+    let next = 0;
+    let done = 0;
+    let expired = false;
+    const worker = async () => {
+      while (next < ids.length && !expired) {
+        if (isCancelled && isCancelled()) return;
+        const id = ids[next++];
+        let res;
+        for (let attempt = 0; ; attempt++) {
+          if (isCancelled && isCancelled()) return;
+          res = await fetchHistoryDate(id);
+          if (res.kind !== 'retry' || attempt >= CONFIG.precheckRetries) break;
+          await sleep(CONFIG.precheckRetryDelay * (attempt + 1));
+        }
+        if (res.kind === 'expired') {
+          expired = true;
+          return;
+        }
+        if (res.kind === 'ok') {
+          dates.set(id, res.date);
+        } else {
+          dates.set(id, HISTORY_FAILED);
+          console.warn(`[BulkApprove] История #${id}: ${res.detail}`);
+        }
+        done++;
+        if (onProgress) onProgress(done, ids.length);
+        await sleep(CONFIG.historyBetweenRequestsDelay);
+      }
+    };
+    const n = Math.max(1, Math.min(CONFIG.historyConcurrency, ids.length));
+    await Promise.all(Array.from({ length: n }, worker));
+    if (expired) return { ok: false, expired: true };
+    if (isCancelled && isCancelled()) return { ok: false, cancelled: true };
+    return { ok: true, dates };
   }
 
   // Своего запроса у скрипта нет, пока страница не отправила свой. Таблица
@@ -6044,15 +6173,16 @@
       title: 'Состояние тикетов',
       hint:
         'Скрипт только читает: спросит сайт о каждом тикете и покажет его текущее состояние — ' +
-        "External Status, Transaction ID, Inside comment, Agent's files, User ID и субагента — " +
-        'с файлом Excel. Окна Edit не открываются, в тикетах ничего не меняется. Вставь список ' +
+        'External Status, Transaction ID, Inside comment, User ID, ГЕО, реферала, ' +
+        'агента, субагента и Date of ticket update (последняя запись истории) — с файлом Excel. Окна Edit не открываются, в тикетах ничего не меняется. Вставь список ' +
         'Ticket ID — по одному в строке — или проверь тикеты, которые сейчас на экране.',
       logName: 'Состояние тикетов',
       onDone: showTicketStateReport,
+      withHistory: true,
     });
   }
 
-  function runSiteCheck({ title: titleText, hint: hintText, logName, onDone }) {
+  function runSiteCheck({ title: titleText, hint: hintText, logName, onDone, withHistory = false }) {
     if (state.isRunning) return;
     // Номера тикетов с экрана читаются по карте колонок — она должна быть свежей
     refreshColumnIndexMap();
@@ -6183,6 +6313,28 @@
             '#B00020'
           );
           return;
+        }
+        // Дата последнего обновления — из истории каждого найденного тикета
+        const foundIds = ids.filter((id) => res.rows.has(id));
+        if (withHistory && foundIds.length > 0) {
+          say(`Читаю историю тикетов… 0 из ${foundIds.length}`);
+          const hist = await queryHistoryDates(foundIds, {
+            isCancelled: cancelled,
+            onProgress: (done, total) => {
+              if (!cancelled()) say(`Читаю историю тикетов… ${done} из ${total}`);
+            },
+          });
+          if (cancelled()) return;
+          if (!hist.ok) {
+            say(
+              'СЕССИЯ ИСТЕКЛА: при чтении истории сайт ответил страницей входа. Обнови страницу и войди заново.',
+              '#B00020'
+            );
+            return;
+          }
+          hist.dates.forEach((date, id) => {
+            res.rows.get(id).historyDate = date;
+          });
         }
         close();
         onDone(ids, res.rows, sourceLabel);
@@ -6407,22 +6559,21 @@
   function showTicketStateReport(ids, rows, sourceLabel) {
     const found = ids.filter((id) => rows.has(id));
     const notFound = ids.filter((id) => !rows.has(id));
-    const filesNote = (row) => {
-      const f = parseAgentFiles(row.agentFiles);
-      if (f.state === 'empty') return 'пусто';
-      if (f.state === 'missing') return 'нет данных';
-      return `${f.count} ${pluralRu(f.count, 'файл', 'файла', 'файлов')}`;
-    };
+    // ГЕО, Реферал, Агент: undefined — такого поля в ответе сайта нет
+    const extraNote = (v) => (v === undefined ? 'нет данных' : v);
     const header = [
       'Ticket ID', 'External Status', 'Transaction ID', 'Inside comment',
-      "Agent's files", 'User ID', 'Субагент',
+      'User ID', 'ГЕО', 'Реферал', 'Агент', 'Субагент', 'Date of ticket update',
     ];
+    const widths = [14, 28, 18, 40, 14, 14, 24, 24, 32, 22];
+    const NOT_FOUND = 'сайт не нашёл по фильтру';
     const tableRows = ids.map((id) => {
       const row = rows.get(id);
-      if (!row) return [id, 'сайт не нашёл по фильтру', '', '', '', '', ''];
+      if (!row) return [id, NOT_FOUND, ...header.slice(2).map(() => '')];
       return [
         id, row.externalStatus, row.transactionId, row.insideComment,
-        filesNote(row), row.userId, row.subagent,
+        row.userId, extraNote(row.geo), extraNote(row.referral),
+        extraNote(row.agent), row.subagent, row.historyDate || '',
       ];
     });
     window.__bulkApproveTicketState = tableRows.map((r) =>
@@ -6431,6 +6582,7 @@
 
     const byStatus = countByStatus(found.map((id) => ({ externalStatus: rows.get(id).externalStatus })));
     const withTx = found.filter((id) => rows.get(id).transactionId !== '').length;
+    const historyFailed = found.filter((id) => rows.get(id).historyDate === HISTORY_FAILED).length;
     const states = found.map((id) => parseAgentFiles(rows.get(id).agentFiles).state);
     const filesFilled = states.filter((st) => st === 'filled').length;
     const filesEmpty = states.filter((st) => st === 'empty').length;
@@ -6454,6 +6606,9 @@
         `Agent's files: есть файлы ${filesFilled}, пусто ${filesEmpty}` +
           (filesMissing > 0 ? `, нет данных ${filesMissing} (колонки нет в ответе сайта)` : '')
       );
+      if (historyFailed > 0) {
+        lines.push(`Date of ticket update: история не загрузилась у ${historyFailed} — попробуй проверить их ещё раз`);
+      }
     }
     lines.push('', 'Скрипт только читал — в тикетах ничего не менялось.');
 
@@ -6472,13 +6627,22 @@
         kind: 'state',
         label: `Excel (${ids.length} ${pluralRu(ids.length, 'тикет', 'тикета', 'тикетов')})`,
         fileName: () => stampedFileName('sostoyanie-tiketov'),
+        // Первый лист — все тикеты в порядке списка. Дальше по листу на
+        // каждый External Status (от самого частого), в конце — тикеты,
+        // которых сайт не нашёл. Строки на листах — в том же порядке списка.
         build: () =>
-          buildSheetsXlsx([{
-            name: 'Тикеты',
-            header,
-            widths: [14, 28, 18, 40, 14, 14, 32],
-            rows: tableRows,
-          }]),
+          buildSheetsXlsx([
+            { name: 'Тикеты', header, widths, rows: tableRows },
+            ...byStatus.map(([name]) => ({
+              name: name === '(пусто)' ? 'Без статуса' : name,
+              header,
+              widths,
+              rows: tableRows.filter((r, i) => rows.has(ids[i]) && (r[1] || '(пусто)') === name),
+            })),
+            ...(notFound.length > 0
+              ? [{ name: 'Сайт не нашёл', header, widths, rows: tableRows.filter((_, i) => !rows.has(ids[i])) }]
+              : []),
+          ]),
       }],
     };
     showReportWindow(lines.join('\n'), blocks, options);
