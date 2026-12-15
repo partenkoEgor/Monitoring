@@ -141,6 +141,8 @@
     // тикетов спрашивать одновременно и пауза между запросами потока (мс)
     historyConcurrency: 2,
     historyBetweenRequestsDelay: 200,
+    // Справочник сотрудников (Confluence, колонка «Сотрудник»): сколько ждать (мс)
+    staffTimeout: 15000,
     // Проверка дублей до прогона (с 0.17): тот же запрос, которым окно Edit
     // спрашивает сайт, не занята ли транзакция, — сразу после ввода номера.
     // Ответ { data: { id: null } } — свободна, { data: { id: N } } — уже у
@@ -1149,10 +1151,10 @@
 
   // Колонка «Последний pay_mena»: кто из pay_mena_<номер> последним стоял в
   // колонке Admin истории (adminProcessedLogin). Остальные админы — боты,
-  // pay_mena_antifraud_…, pay_support_mena_…, пустые — пропускаются. Рядом в
-  // скобках — имя из той же записи (adminProcessedName), если сайт его дал и
-  // оно не совпадает с логином. Порядок — как у даты: по dateEdit, а если
-  // формат другой — первая подходящая строка (сайт отдаёт новые сверху).
+  // pay_mena_antifraud_…, pay_support_mena_…, пустые — пропускаются. Порядок —
+  // как у даты: по dateEdit, а если формат другой — первая подходящая строка
+  // (сайт отдаёт новые сверху). { login, name } или null; name — имя из той
+  // же записи (adminProcessedName), запасное для колонки «Сотрудник».
   const TS_PAY_MENA_RE = /^pay_mena_\d+$/i;
   function lastPayMena(data) {
     const text = (v) => (v != null ? String(v).trim() : '');
@@ -1160,14 +1162,90 @@
       .filter(Boolean)
       .map((r) => ({ date: text(r.dateEdit), login: text(r.adminProcessedLogin), name: text(r.adminProcessedName) }))
       .filter((r) => TS_PAY_MENA_RE.test(r.login));
-    if (rows.length === 0) return '';
+    if (rows.length === 0) return null;
     const iso = /^\d{4}-\d{2}-\d{2}/;
     const best = rows.every((r) => iso.test(r.date))
       ? rows.reduce((b, r) => (r.date > b.date ? r : b))
       : rows[0];
-    return best.name && best.name.toLowerCase() !== best.login.toLowerCase()
-      ? `${best.login} (${best.name})`
-      : best.login;
+    return { login: best.login, name: best.name };
+  }
+
+  // СПРАВОЧНИК СОТРУДНИКОВ — колонка «Сотрудник (команда // должность // ФИО)».
+  // Источник и расшифровка — как у In Progress Finder: Confluence «Расшифровка
+  // логинов L2 PS», строки pay_mena_<N> | имя | отдел «Команда // Должность
+  // [// статус]» [| логин в системе | статус]. Подпись:
+  //   «Команда // Должность // Фамилия Имя», если ФИО есть;
+  //   логин в системе, если ФИО ещё не внесено;
+  //   в конце « // переведен» / « // не работает», если человек ушёл из отдела.
+  // Справочник не загрузился или человека в нём нет — имя из истории тикета.
+  const TS_STAFF_STATUS_RE = /^(переведен|переведён|не работает)$/i;
+  // Строки таблицы (массивы текстов ячеек) → Map номер pay_mena → подпись
+  function parseStaffRows(rows) {
+    const out = new Map();
+    const text = (v) => (v != null ? String(v).trim() : '');
+    (rows || []).forEach((c) => {
+      const m = /^pay_mena_(\d+)$/i.exec(text(c && c[0]));
+      if (!m) return;
+      let name = text(c[1]);
+      let sysLogin = text(c[3]);
+      let status = text(c[4]);
+      const parts = text(c[2]).split(/\s*\/\/\s*/).filter(Boolean);
+      const last = parts[parts.length - 1];
+      if (last && TS_STAFF_STATUS_RE.test(last) && (!status || last.toLowerCase() === status.toLowerCase())) {
+        status = last;
+        parts.pop();
+      }
+      if (sysLogin && name.toLowerCase() === sysLogin.toLowerCase()) name = '';
+      // Без столбца «логин в системе» имя без пробела — это логин (aytzhan.a), а не ФИО
+      if (!sysLogin && name && !/\s/.test(name)) {
+        sysLogin = name;
+        name = '';
+      }
+      const team = parts.shift() || '';
+      const label = (name ? [team, parts.join(' // '), name].filter(Boolean) : [sysLogin].filter(Boolean))
+        .concat(status ? [status] : [])
+        .join(' // ');
+      if (label) out.set(Number(m[1]), label);
+    });
+    return out;
+  }
+  function staffLabel(payMena, dir) {
+    if (!payMena) return '';
+    const m = /^pay_mena_(\d+)$/i.exec(payMena.login);
+    const label = m && dir ? dir.get(Number(m[1])) : '';
+    if (label) return label;
+    return payMena.name && payMena.name.toLowerCase() !== payMena.login.toLowerCase() ? payMena.name : '';
+  }
+
+  // У Bulk Approve @grant none — в Confluence на другом домене сам он сходить
+  // не может. Строки справочника отдаёт Team Helper (или отдельный скрипт
+  // «Состояние тикетов»), если он стоит на этой же странице.
+  function requestStaffRows() {
+    return typeof window.__thAdminDirectoryRows === 'function'
+      ? Promise.resolve().then(() => window.__thAdminDirectoryRows())
+      : Promise.reject(new Error('на странице нет Team Helper — справочник из Confluence загружает он'));
+  }
+
+  // Почему справочник не загрузился в последней проверке ('' — загрузился)
+  let staffNote = '';
+  // Map номер → подпись или { error } — не дольше CONFIG.staffTimeout
+  async function loadStaffDirectory() {
+    let timer;
+    try {
+      const rows = await Promise.race([
+        requestStaffRows(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Confluence не ответил вовремя')), CONFIG.staffTimeout);
+        }),
+      ]);
+      const dir = parseStaffRows(Array.isArray(rows) ? rows : []);
+      if (dir.size === 0) throw new Error('в справочнике нет строк pay_mena_<N>');
+      return dir;
+    } catch (e) {
+      return { error: (e && e.message) || String(e) };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // { kind: 'ok', date } / { kind: 'expired' } / { kind: 'retry' | 'error', detail }
@@ -7098,7 +7176,7 @@
       hint:
         'Скрипт только читает: спросит сайт о каждом тикете и покажет его текущее состояние — ' +
         'External Status, Transaction ID, Inside comment, User ID, ГЕО, реферала, ' +
-        'агента, субагента, Date of ticket update (последняя запись истории) и последнего pay_mena в колонке Admin истории — с файлом Excel. Окна Edit не открываются, в тикетах ничего не меняется. Вставь список ' +
+        'агента, субагента, Date of ticket update (последняя запись истории) и последнего pay_mena в колонке Admin истории с его командой, должностью и ФИО из Confluence — с файлом Excel. Окна Edit не открываются, в тикетах ничего не меняется. Вставь список ' +
         'Ticket ID — по одному в строке — или проверь тикеты, которые сейчас на экране.',
       logName: 'Состояние тикетов',
       onDone: showTicketStateReport,
@@ -7259,9 +7337,22 @@
           hist.dates.forEach((date, id) => {
             res.rows.get(id).historyDate = date;
           });
-          hist.payMenas.forEach((login, id) => {
-            res.rows.get(id).lastPayMena = login;
+          hist.payMenas.forEach((payMena, id) => {
+            res.rows.get(id).payMena = payMena;
           });
+          // ФИО и должность — из справочника Confluence, только если есть кого расшифровывать
+          staffNote = '';
+          if ([...hist.payMenas.values()].some((p) => p && typeof p === 'object')) {
+            say('Читаю справочник сотрудников (Confluence)…');
+            const dir = await loadStaffDirectory();
+            if (cancelled()) return;
+            if (dir.error) staffNote = dir.error;
+            res.rows.forEach((row) => {
+              row.payMenaStaff = row.payMena && typeof row.payMena === 'object'
+                ? staffLabel(row.payMena, dir.error ? null : dir)
+                : '';
+            });
+          }
         }
         close();
         onDone(ids, res.rows, sourceLabel);
@@ -7491,9 +7582,9 @@
     const header = [
       'Ticket ID', 'External Status', 'Transaction ID', 'Inside comment',
       'User ID', 'ГЕО', 'Реферал', 'Агент', 'Субагент', 'Date of ticket update',
-      'Последний pay_mena',
+      'Последний pay_mena', 'Сотрудник (команда // должность // ФИО)',
     ];
-    const widths = [14, 28, 18, 40, 14, 14, 24, 24, 32, 22, 30];
+    const widths = [14, 28, 18, 40, 14, 14, 24, 24, 32, 22, 20, 50];
     const NOT_FOUND = 'сайт не нашёл по фильтру';
     const tableRows = ids.map((id) => {
       const row = rows.get(id);
@@ -7502,7 +7593,8 @@
         id, row.externalStatus, row.transactionId, row.insideComment,
         row.userId, extraNote(row.geo), extraNote(row.referral),
         extraNote(row.agent), row.subagent, row.historyDate || '',
-        row.lastPayMena || '',
+        row.payMena && typeof row.payMena === 'object' ? row.payMena.login : row.payMena || '',
+        row.payMena === HISTORY_FAILED ? HISTORY_FAILED : row.payMenaStaff || '',
       ];
     });
     window.__bulkApproveTicketState = tableRows.map((r) =>
@@ -7537,6 +7629,9 @@
       );
       if (historyFailed > 0) {
         lines.push(`Date of ticket update и Последний pay_mena: история не загрузилась у ${historyFailed} — попробуй проверить их ещё раз`);
+      }
+      if (staffNote) {
+        lines.push(`Сотрудник: справочник Confluence не загрузился (${staffNote}) — в колонке имя из истории тикета`);
       }
     }
     lines.push('', 'Скрипт только читал — в тикетах ничего не менялось.');

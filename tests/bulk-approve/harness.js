@@ -520,6 +520,25 @@ function createPage({ which = process.env.TARGET || 'beta', tickets, onScreen, b
   }
 
   renderTable();
+  // Справочник сотрудников (Confluence «Расшифровка логинов L2 PS»):
+  //   behaviour.teamHelperRows — строки [логин, имя, отдел], которые отдаёт
+  //     Team Helper на странице (window.__thAdminDirectoryRows);
+  //   behaviour.confluenceRows — строки страницы Confluence, которую отдельный
+  //     скрипт читает через GM_xmlhttpRequest (таблица внутри HTML-макроса).
+  if (behaviour.teamHelperRows) {
+    w.__thAdminDirectoryRows = async () => behaviour.teamHelperRows.map((r) => r.slice());
+  }
+  if (behaviour.confluenceRows) {
+    const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+    const inner = '<table><tr><th>Логин</th><th>Имя</th><th>Отдел</th></tr>' +
+      behaviour.confluenceRows.map((r) => '<tr>' + r.map((c) => `<td>${esc(c)}</td>`).join('') + '</tr>').join('') + '</table>';
+    const html = `<html><body><div class="wiki-content"><iframe srcdoc="${esc(inner)}"></iframe></div></body></html>`;
+    site.confluenceRequests = [];
+    w.GM_xmlhttpRequest = (o) => {
+      site.confluenceRequests.push(o.url);
+      setTimeout(() => o.onload({ status: 200, responseText: html }), 3);
+    };
+  }
   w.eval(loadScript(which, configOverrides));
   // Ещё скрипты на ту же страницу — как несколько скриптов Tampermonkey
   also.forEach((other) => w.eval(loadScript(other)));
