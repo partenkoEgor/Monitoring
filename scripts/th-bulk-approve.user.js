@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TH Management — Bulk Approve Tickets (225)
 // @namespace    th-management-bulk-approve
-// @version      3.7.0
+// @version      3.8.0
 // @description  Открывает каждый видимый тикет и переводит его в целевой статус, нажав Apply: "Bulk Approve (225)" — для тикетов с External Status "Approved (M)" выставляет "225 Approved by agent" (перед прогоном можно вставить список Ticket ID, и тогда скрипт сам подставляет их в фильтр страницы пачками по 100, либо нажать «Запустить по экрану» и работать с тем, что уже выведено); "Bulk Response (239)" — для тикетов, у которых транзакция в статусе rejected, а External Status — один из семи (The money has not been sent, cancel it (M); Adjust the payout amount (M); 185; 191; 199; 203; 238), выставляет "239 Response to user (M)" (если в списке Amount = 0, сумма берётся из колонки Transaction Amount и вписывается числом в поле Amount by receipt, после чего скрипт проверяет, что она действительно сохранилась; если взять нечего или сумма не сохранилась — тикет выносится в отдельный список). С 3.6.0 режим 239 берёт и тикеты SMP (те же статусы без «(M)») и ставит им "70 Response to user". Колонки ищутся по названию в шапке таблицы (с резервным номером на случай, если названия не найдены). Ловит swal2-окна (кроме "OK!") и выводит список тикет-Transaction ID в финальном alert для ручной проверки на дубликаты. В конце показывает итоговое окно, из которого можно скопировать таблицу «Ticket ID / Transaction ID / Amount» для учёта. В сводке видно, сколько обработанных тикетов были свежими, а сколько зависшими (по колонке Processing Date). Третий режим — «по списку (225)»: оператор приносит список «Ticket ID → Transaction ID», скрипт вписывает номер транзакции в тикеты, у которых он пуст, и закрывает их как 225; с включённым автопилотом он сам подставляет тикеты из списка в фильтр страницы пачками по 100 и нажимает Apply, пока список не кончится. Отдельные пункты меню «Проверка Agent's files» и «Состояние тикетов» только читают: показывают состояние тикетов по списку (у «Состояния тикетов» — с ГЕО, рефералом, агентом и датой последнего обновления из истории тикета) и выгружают его в Excel. Есть кнопка СТОП.
 // @match        https://th-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://managment.io/en/admin/backoffice/paymentsupport*
@@ -129,6 +129,8 @@
     // тикетов спрашивать одновременно и пауза между запросами потока (мс)
     historyConcurrency: 2,
     historyBetweenRequestsDelay: 200,
+    // Справочник сотрудников (Confluence, колонка «Сотрудник»): сколько ждать (мс)
+    staffTimeout: 15000,
     // Проверка дублей до прогона (с 3.3): тот же запрос, которым окно Edit
     // спрашивает сайт, не занята ли транзакция, — сразу после ввода номера.
     // Ответ { data: { id: null } } — свободна, { data: { id: N } } — уже у
@@ -936,6 +938,105 @@
     return dates.reduce((best, d) => (d > best ? d : best));
   }
 
+  // Колонка «Последний pay_mena»: кто из pay_mena_<номер> последним стоял в
+  // колонке Admin истории (adminProcessedLogin). Остальные админы — боты,
+  // pay_mena_antifraud_…, pay_support_mena_…, пустые — пропускаются. Порядок —
+  // как у даты: по dateEdit, а если формат другой — первая подходящая строка
+  // (сайт отдаёт новые сверху). { login, name } или null; name — имя из той
+  // же записи (adminProcessedName), запасное для колонки «Сотрудник».
+  const TS_PAY_MENA_RE = /^pay_mena_\d+$/i;
+  function lastPayMena(data) {
+    const text = (v) => (v != null ? String(v).trim() : '');
+    const rows = (Array.isArray(data) ? data : [])
+      .filter(Boolean)
+      .map((r) => ({ date: text(r.dateEdit), login: text(r.adminProcessedLogin), name: text(r.adminProcessedName) }))
+      .filter((r) => TS_PAY_MENA_RE.test(r.login));
+    if (rows.length === 0) return null;
+    const iso = /^\d{4}-\d{2}-\d{2}/;
+    const best = rows.every((r) => iso.test(r.date))
+      ? rows.reduce((b, r) => (r.date > b.date ? r : b))
+      : rows[0];
+    return { login: best.login, name: best.name };
+  }
+
+  // СПРАВОЧНИК СОТРУДНИКОВ — колонка «Сотрудник (команда // должность // ФИО)».
+  // Источник и расшифровка — как у In Progress Finder: Confluence «Расшифровка
+  // логинов L2 PS», строки pay_mena_<N> | имя | отдел «Команда // Должность
+  // [// статус]» [| логин в системе | статус]. Подпись:
+  //   «Команда // Должность // Фамилия Имя», если ФИО есть;
+  //   логин в системе, если ФИО ещё не внесено;
+  //   в конце « // переведен» / « // не работает», если человек ушёл из отдела.
+  // Справочник не загрузился или человека в нём нет — имя из истории тикета.
+  const TS_STAFF_STATUS_RE = /^(переведен|переведён|не работает)$/i;
+  // Строки таблицы (массивы текстов ячеек) → Map номер pay_mena → подпись
+  function parseStaffRows(rows) {
+    const out = new Map();
+    const text = (v) => (v != null ? String(v).trim() : '');
+    (rows || []).forEach((c) => {
+      const m = /^pay_mena_(\d+)$/i.exec(text(c && c[0]));
+      if (!m) return;
+      let name = text(c[1]);
+      let sysLogin = text(c[3]);
+      let status = text(c[4]);
+      const parts = text(c[2]).split(/\s*\/\/\s*/).filter(Boolean);
+      const last = parts[parts.length - 1];
+      if (last && TS_STAFF_STATUS_RE.test(last) && (!status || last.toLowerCase() === status.toLowerCase())) {
+        status = last;
+        parts.pop();
+      }
+      if (sysLogin && name.toLowerCase() === sysLogin.toLowerCase()) name = '';
+      // Без столбца «логин в системе» имя без пробела — это логин (aytzhan.a), а не ФИО
+      if (!sysLogin && name && !/\s/.test(name)) {
+        sysLogin = name;
+        name = '';
+      }
+      const team = parts.shift() || '';
+      const label = (name ? [team, parts.join(' // '), name].filter(Boolean) : [sysLogin].filter(Boolean))
+        .concat(status ? [status] : [])
+        .join(' // ');
+      if (label) out.set(Number(m[1]), label);
+    });
+    return out;
+  }
+  function staffLabel(payMena, dir) {
+    if (!payMena) return '';
+    const m = /^pay_mena_(\d+)$/i.exec(payMena.login);
+    const label = m && dir ? dir.get(Number(m[1])) : '';
+    if (label) return label;
+    return payMena.name && payMena.name.toLowerCase() !== payMena.login.toLowerCase() ? payMena.name : '';
+  }
+
+  // У Bulk Approve @grant none — в Confluence на другом домене сам он сходить
+  // не может. Строки справочника отдаёт Team Helper (или отдельный скрипт
+  // «Состояние тикетов»), если он стоит на этой же странице.
+  function requestStaffRows() {
+    return typeof window.__thAdminDirectoryRows === 'function'
+      ? Promise.resolve().then(() => window.__thAdminDirectoryRows())
+      : Promise.reject(new Error('на странице нет Team Helper — справочник из Confluence загружает он'));
+  }
+
+  // Почему справочник не загрузился в последней проверке ('' — загрузился)
+  let staffNote = '';
+  // Map номер → подпись или { error } — не дольше CONFIG.staffTimeout
+  async function loadStaffDirectory() {
+    let timer;
+    try {
+      const rows = await Promise.race([
+        requestStaffRows(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Confluence не ответил вовремя')), CONFIG.staffTimeout);
+        }),
+      ]);
+      const dir = parseStaffRows(Array.isArray(rows) ? rows : []);
+      if (dir.size === 0) throw new Error('в справочнике нет строк pay_mena_<N>');
+      return dir;
+    } catch (e) {
+      return { error: (e && e.message) || String(e) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // { kind: 'ok', date } / { kind: 'expired' } / { kind: 'retry' | 'error', detail }
   async function fetchHistoryDate(ticketId) {
     let resp;
@@ -972,15 +1073,17 @@
     if (!json || json.success === false || !Array.isArray(json.data)) {
       return { kind: 'error', detail: 'история пришла не в том виде' };
     }
-    return { kind: 'ok', date: latestHistoryDate(json.data) };
+    return { kind: 'ok', date: latestHistoryDate(json.data), payMena: lastPayMena(json.data) };
   }
 
   // Даты по списку тикетов: Map ticketId → дата ('' — истории нет;
-  // HISTORY_FAILED — не загрузилась). { ok: true, dates } или
-  // { ok: false, expired | cancelled }.
+  // HISTORY_FAILED — не загрузилась), рядом payMenas: Map ticketId →
+  // последний pay_mena (то же HISTORY_FAILED). { ok: true, dates, payMenas }
+  // или { ok: false, expired | cancelled }.
   const HISTORY_FAILED = 'история не загрузилась';
   async function queryHistoryDates(ids, { onProgress, isCancelled } = {}) {
     const dates = new Map();
+    const payMenas = new Map();
     let next = 0;
     let done = 0;
     let expired = false;
@@ -1001,8 +1104,10 @@
         }
         if (res.kind === 'ok') {
           dates.set(id, res.date);
+          payMenas.set(id, res.payMena);
         } else {
           dates.set(id, HISTORY_FAILED);
+          payMenas.set(id, HISTORY_FAILED);
           console.warn(`[BulkApprove] История #${id}: ${res.detail}`);
         }
         done++;
@@ -1014,7 +1119,7 @@
     await Promise.all(Array.from({ length: n }, worker));
     if (expired) return { ok: false, expired: true };
     if (isCancelled && isCancelled()) return { ok: false, cancelled: true };
-    return { ok: true, dates };
+    return { ok: true, dates, payMenas };
   }
 
   // Своего запроса у скрипта нет, пока страница не отправила свой. Таблица
@@ -6174,7 +6279,7 @@
       hint:
         'Скрипт только читает: спросит сайт о каждом тикете и покажет его текущее состояние — ' +
         'External Status, Transaction ID, Inside comment, User ID, ГЕО, реферала, ' +
-        'агента, субагента и Date of ticket update (последняя запись истории) — с файлом Excel. Окна Edit не открываются, в тикетах ничего не меняется. Вставь список ' +
+        'агента, субагента, Date of ticket update (последняя запись истории) и последнего pay_mena в колонке Admin истории с его командой, должностью и ФИО из Confluence — с файлом Excel. Окна Edit не открываются, в тикетах ничего не меняется. Вставь список ' +
         'Ticket ID — по одному в строке — или проверь тикеты, которые сейчас на экране.',
       logName: 'Состояние тикетов',
       onDone: showTicketStateReport,
@@ -6335,6 +6440,22 @@
           hist.dates.forEach((date, id) => {
             res.rows.get(id).historyDate = date;
           });
+          hist.payMenas.forEach((payMena, id) => {
+            res.rows.get(id).payMena = payMena;
+          });
+          // ФИО и должность — из справочника Confluence, только если есть кого расшифровывать
+          staffNote = '';
+          if ([...hist.payMenas.values()].some((p) => p && typeof p === 'object')) {
+            say('Читаю справочник сотрудников (Confluence)…');
+            const dir = await loadStaffDirectory();
+            if (cancelled()) return;
+            if (dir.error) staffNote = dir.error;
+            res.rows.forEach((row) => {
+              row.payMenaStaff = row.payMena && typeof row.payMena === 'object'
+                ? staffLabel(row.payMena, dir.error ? null : dir)
+                : '';
+            });
+          }
         }
         close();
         onDone(ids, res.rows, sourceLabel);
@@ -6564,8 +6685,9 @@
     const header = [
       'Ticket ID', 'External Status', 'Transaction ID', 'Inside comment',
       'User ID', 'ГЕО', 'Реферал', 'Агент', 'Субагент', 'Date of ticket update',
+      'Последний pay_mena', 'Сотрудник (команда // должность // ФИО)',
     ];
-    const widths = [14, 28, 18, 40, 14, 14, 24, 24, 32, 22];
+    const widths = [14, 28, 18, 40, 14, 14, 24, 24, 32, 22, 20, 50];
     const NOT_FOUND = 'сайт не нашёл по фильтру';
     const tableRows = ids.map((id) => {
       const row = rows.get(id);
@@ -6574,6 +6696,8 @@
         id, row.externalStatus, row.transactionId, row.insideComment,
         row.userId, extraNote(row.geo), extraNote(row.referral),
         extraNote(row.agent), row.subagent, row.historyDate || '',
+        row.payMena && typeof row.payMena === 'object' ? row.payMena.login : row.payMena || '',
+        row.payMena === HISTORY_FAILED ? HISTORY_FAILED : row.payMenaStaff || '',
       ];
     });
     window.__bulkApproveTicketState = tableRows.map((r) =>
@@ -6607,7 +6731,10 @@
           (filesMissing > 0 ? `, нет данных ${filesMissing} (колонки нет в ответе сайта)` : '')
       );
       if (historyFailed > 0) {
-        lines.push(`Date of ticket update: история не загрузилась у ${historyFailed} — попробуй проверить их ещё раз`);
+        lines.push(`Date of ticket update и Последний pay_mena: история не загрузилась у ${historyFailed} — попробуй проверить их ещё раз`);
+      }
+      if (staffNote) {
+        lines.push(`Сотрудник: справочник Confluence не загрузился (${staffNote}) — в колонке имя из истории тикета`);
       }
     }
     lines.push('', 'Скрипт только читал — в тикетах ничего не менялось.');

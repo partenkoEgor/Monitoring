@@ -215,7 +215,7 @@ function createPage({ which = process.env.TARGET || 'beta', tickets, onScreen, b
     w.fetch = async (url, init = {}) => {
       await new Promise((r) => setTimeout(r, 2));
       // История тикета — как окно History: форма ticketId=…&is_iframe=1,
-      // ответ { success, data: [{ dateEdit, … }] }. t.history — даты записей
+      // ответ { success, data: [{ dateEdit, adminProcessedLogin, … }] }. t.history — записи
       // (по умолчанию одна запись), t.historyFails — ответить 500
       if (String(url).includes('paymentsupporthistory')) {
         const id = new URLSearchParams(String(init.body || '')).get('ticketId');
@@ -225,10 +225,18 @@ function createPage({ which = process.env.TARGET || 'beta', tickets, onScreen, b
           return textResponse(200, '<!DOCTYPE html><html><body>Login</body></html>');
         }
         if (t && t.historyFails) return textResponse(500, 'Server Error');
-        const dates = t ? (t.history || ['2026-12-01 10:00:00']) : [];
+        // Запись — дата строкой или { date, admin, name } (колонка Admin:
+        // adminProcessedLogin / adminProcessedName)
+        const entries = t ? (t.history || ['2026-12-01 10:00:00']) : [];
         return textResponse(200, JSON.stringify({
           success: true,
-          data: dates.map((dateEdit) => ({ dateEdit, nameExternalStatus: t.externalStatus })),
+          data: entries.map((e) => {
+            const r = typeof e === 'string' ? { date: e } : e;
+            return {
+              dateEdit: r.date, nameExternalStatus: t.externalStatus,
+              adminProcessedLogin: r.admin || '', adminProcessedName: r.name || '',
+            };
+          }),
         }));
       }
       let body = {};
@@ -512,6 +520,25 @@ function createPage({ which = process.env.TARGET || 'beta', tickets, onScreen, b
   }
 
   renderTable();
+  // Справочник сотрудников (Confluence «Расшифровка логинов L2 PS»):
+  //   behaviour.teamHelperRows — строки [логин, имя, отдел], которые отдаёт
+  //     Team Helper на странице (window.__thAdminDirectoryRows);
+  //   behaviour.confluenceRows — строки страницы Confluence, которую отдельный
+  //     скрипт читает через GM_xmlhttpRequest (таблица внутри HTML-макроса).
+  if (behaviour.teamHelperRows) {
+    w.__thAdminDirectoryRows = async () => behaviour.teamHelperRows.map((r) => r.slice());
+  }
+  if (behaviour.confluenceRows) {
+    const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+    const inner = '<table><tr><th>Логин</th><th>Имя</th><th>Отдел</th></tr>' +
+      behaviour.confluenceRows.map((r) => '<tr>' + r.map((c) => `<td>${esc(c)}</td>`).join('') + '</tr>').join('') + '</table>';
+    const html = `<html><body><div class="wiki-content"><iframe srcdoc="${esc(inner)}"></iframe></div></body></html>`;
+    site.confluenceRequests = [];
+    w.GM_xmlhttpRequest = (o) => {
+      site.confluenceRequests.push(o.url);
+      setTimeout(() => o.onload({ status: 200, responseText: html }), 3);
+    };
+  }
   w.eval(loadScript(which, configOverrides));
   // Ещё скрипты на ту же страницу — как несколько скриптов Tampermonkey
   also.forEach((other) => w.eval(loadScript(other)));

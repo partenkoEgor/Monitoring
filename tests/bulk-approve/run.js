@@ -806,23 +806,38 @@ const scenarios = {
   },
 
   async 27() {
-    console.log('\n[27] Состояние тикетов — только читает: статус, Transaction ID, Inside comment, User ID, ГЕО, реферал, агент, субагент, Date of ticket update + Excel по статусам (0.30 / 0.39, 3.7.0)');
+    console.log('\n[27] Состояние тикетов — только читает: статус, Transaction ID, Inside comment, User ID, ГЕО, реферал, агент, субагент, Date of ticket update, последний pay_mena + Excel по статусам (0.30 / 0.39 / 0.40, 3.7.0 / 3.8.0)');
     const { tickets, ids } = makeTickets(4);
     tickets[ids[0]].txId = '24085716901';
     tickets[ids[0]].insideComment = 'старый // Sent to agent';
     tickets[ids[0]].agentFiles = ['BTDocuments/1/x/a1.png', 'BTDocuments/1/x/a2.pdf'];
     tickets[ids[0]].userId = 1737967889;
-    // В истории несколько записей — берётся самая свежая, а не первая
-    tickets[ids[0]].history = ['2026-11-30 09:00:00', '2026-12-02 18:45:10', '2026-12-01 12:00:00'];
+    // В истории несколько записей — берётся самая свежая, а не первая.
+    // Последний pay_mena — самая свежая запись с pay_mena_<N> в Admin:
+    // бот и pay_mena_antifraud_ после него пропускаются
+    tickets[ids[0]].history = [
+      { date: '2026-11-30 09:00:00', admin: 'pay_mena_7', name: 'Old Seven' },
+      { date: '2026-12-02 18:45:10', admin: 'Бот_ПК' },
+      { date: '2026-12-01 12:00:00', admin: 'pay_mena_42', name: 'Ivanov Ivan' },
+      { date: '2026-12-02 11:00:00', admin: 'pay_mena_antifraud_3' },
+    ];
+    // Имя совпадает с логином — без скобок
+    tickets[ids[1]].history = [{ date: '2026-12-01 10:00:00', admin: 'pay_mena_5', name: 'pay_mena_5' }];
     tickets[ids[1]].externalStatus = '209 Sent for processing (M)';
     tickets[ids[1]].subagent = 'Etisalat Sebring';
     tickets[ids[1]].referral = '';
     tickets[ids[1]].agent = 'Agent Two';
     tickets[ids[2]].insideComment = 'строка\tс табуляцией\nи переносом';
     tickets[ids[2]].historyFails = true;
+    // Справочник отдаёт Team Helper на той же странице
+    const teamHelperRows = [
+      ['pay_mena_42', 'Иванов Иван', 'Team A // Платежник'],
+      ['pay_mena_5', 'aytzhan.a', 'Team B // Оператор // переведен'],
+      ['pay_mena_7', 'Старый Семён', 'Team A // Старший'],
+    ];
     const page = createPage({
       tickets, onScreen: ['19999999', ids[0]],
-      behaviour: { listApi: true, hiddenFromFilter: [ids[3]] },
+      behaviour: { listApi: true, hiddenFromFilter: [ids[3]], teamHelperRows },
     });
     const { d, w, site, prefix } = page;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -841,20 +856,22 @@ const scenarios = {
     check('сводка: статусы, Transaction ID, Agent\'s files, история не загрузилась у 1',
       /Approved \(M\): 2/.test(text) && /209 Sent for processing \(M\): 1/.test(text) &&
       /Transaction ID: заполнен 1, пусто 2/.test(text) && /Agent's files: есть файлы 1, пусто 2/.test(text) &&
-      /Date of ticket update: история не загрузилась у 1/.test(text), text);
+      /Date of ticket update и Последний pay_mena: история не загрузилась у 1/.test(text), text);
     check('история читалась только у найденных тикетов', [...new Set(site.historyQueries)].sort().join(',') === [ids[0], ids[1], ids[2]].sort().join(','),
       JSON.stringify(site.historyQueries));
     const blocks = [...rep.querySelectorAll(`.${prefix}-report-copy`)].map((a) => a.value);
     const tsv = blocks[0].split('\n').map((l) => l.split('\t'));
-    check('таблица текстом — в порядке списка, 10 колонок',
-      tsv.length === 4 && tsv.map((r) => r[0]).join(',') === order.join(',') && tsv.every((r) => r.length === 10), blocks[0]);
-    check('строка тикета: статус, транзакция, комментарий, User ID, ГЕО, реферал, агент, субагент, самая свежая дата истории',
-      tsv[1].join('|') === `${ids[0]}|Approved (M)|24085716901|старый // Sent to agent|1737967889|Algeria|ref_1x|Agent One|Miruca BaridiMob Algeria|2026-12-02 18:45:10`, tsv[1].join('|'));
-    check('пустой реферал — пусто, история по умолчанию',
-      tsv[3].join('|') === `${ids[1]}|209 Sent for processing (M)|||1810634943|Algeria||Agent Two|Etisalat Sebring|2026-12-01 10:00:00`, tsv[3].join('|'));
-    check('табуляция и перенос в комментарии не ломают таблицу; история не загрузилась — с пометкой',
-      tsv[0][3] === 'строка с табуляцией и переносом' && tsv[0][9] === 'история не загрузилась', tsv[0].join('|'));
-    check('не найденный — строкой с пометкой', tsv[2][1] === 'сайт не нашёл по фильтру' && tsv[2].length === 10, tsv[2].join('|'));
+    check('таблица текстом — в порядке списка, 12 колонок',
+      tsv.length === 4 && tsv.map((r) => r[0]).join(',') === order.join(',') && tsv.every((r) => r.length === 12), blocks[0]);
+    check('строка тикета: статус, транзакция, комментарий, User ID, ГЕО, реферал, агент, субагент, самая свежая дата истории, последний pay_mena и его расшифровка из Confluence',
+      tsv[1].join('|') === `${ids[0]}|Approved (M)|24085716901|старый // Sent to agent|1737967889|Algeria|ref_1x|Agent One|Miruca BaridiMob Algeria|2026-12-02 18:45:10|pay_mena_42|Team A // Платежник // Иванов Иван`, tsv[1].join('|'));
+    check('пустой реферал — пусто, история по умолчанию; без ФИО — логин в системе и статус',
+      tsv[3].join('|') === `${ids[1]}|209 Sent for processing (M)|||1810634943|Algeria||Agent Two|Etisalat Sebring|2026-12-01 10:00:00|pay_mena_5|aytzhan.a // переведен`, tsv[3].join('|'));
+    check('табуляция и перенос в комментарии не ломают таблицу; история не загрузилась — с пометкой в трёх колонках',
+      tsv[0][3] === 'строка с табуляцией и переносом' && tsv[0][9] === 'история не загрузилась' &&
+      tsv[0][10] === 'история не загрузилась' && tsv[0][11] === 'история не загрузилась', tsv[0].join('|'));
+    check('не найденный — строкой с пометкой', tsv[2][1] === 'сайт не нашёл по фильтру' && tsv[2].length === 12, tsv[2].join('|'));
+    check('справочник загрузился — строки о нём в сводке нет', !/справочник Confluence/.test(text), text);
     check('ничего не открывалось и не сохранялось', site.modalOpens.length === 0 && site.saves.length === 0);
 
     const btn = rep.querySelector(`.${prefix}-report-download-state`);
@@ -873,16 +890,31 @@ const scenarios = {
     check('листы: «Тикеты», по статусу от самого частого, «Сайт не нашёл»',
       /<sheet name="Тикеты" sheetId="1".*<sheet name="Approved \(M\)" sheetId="2".*<sheet name="209 Sent for processing \(M\)" sheetId="3".*<sheet name="Сайт не нашёл" sheetId="4"/.test(wb), wb);
     check('шапка по порядку',
-      /<t>Ticket ID<\/t>.*<t>External Status<\/t>.*<t>Transaction ID<\/t>.*<t>Inside comment<\/t>.*<t>User ID<\/t>.*<t>ГЕО<\/t>.*<t>Реферал<\/t>.*<t>Агент<\/t>.*<t>Субагент<\/t>.*<t>Date of ticket update<\/t>/.test(sh) &&
+      /<t>Ticket ID<\/t>.*<t>External Status<\/t>.*<t>Transaction ID<\/t>.*<t>Inside comment<\/t>.*<t>User ID<\/t>.*<t>ГЕО<\/t>.*<t>Реферал<\/t>.*<t>Агент<\/t>.*<t>Субагент<\/t>.*<t>Date of ticket update<\/t>.*<t>Последний pay_mena<\/t>.*<t>Сотрудник \(команда \/\/ должность \/\/ ФИО\)<\/t>/.test(sh) &&
       !/Agent's files/.test(sh), sh.slice(0, 1600));
     check('в файле 4 строки, первая — первый тикет списка',
       (sh.match(/<c r="A\d+"/g) || []).length === 5 && sh.includes(`<c r="A2" s="2"><v>${ids[2]}</v>`), sh);
     check('в файле: транзакция числом, комментарий и дата текстом',
-      sh.includes('<v>24085716901</v>') && sh.includes('<t>старый // Sent to agent</t>') && sh.includes('<t>2026-12-02 18:45:10</t>'), sh);
-    check('автофильтр на всю таблицу', sh.includes('<autoFilter ref="A1:J5"/>'), sh.slice(-200));
+      sh.includes('<v>24085716901</v>') && sh.includes('<t>старый // Sent to agent</t>') && sh.includes('<t>2026-12-02 18:45:10</t>') && sh.includes('<t>pay_mena_42</t>') && sh.includes('<t>Team A // Платежник // Иванов Иван</t>'), sh);
+    check('автофильтр на всю таблицу', sh.includes('<autoFilter ref="A1:L5"/>'), sh.slice(-200));
     const sh2 = x['xl/worksheets/sheet2.xml'] || '';
     check('лист Approved (M): 2 тикета в порядке списка',
       (sh2.match(/<c r="A\d+"/g) || []).length === 3 && sh2.includes(`<c r="A2" s="2"><v>${ids[2]}</v>`) && sh2.includes(`<c r="A3" s="2"><v>${ids[0]}</v>`), sh2);
+
+    // Без Team Helper на странице справочника нет — имя из истории и причина в сводке
+    const t2 = makeTickets(1);
+    t2.tickets[t2.ids[0]].history = [{ date: '2026-12-01 10:00:00', admin: 'pay_mena_42', name: 'Ivanov Ivan' }];
+    const page2 = createPage({ tickets: t2.tickets, onScreen: ['19999999'], behaviour: { listApi: true } });
+    [...page2.d.querySelectorAll('button')].find((b) => b.textContent === `${LABEL}Состояние тикетов`).click();
+    const ov2 = await waitFor(() => page2.d.querySelector(`.${prefix}-check-overlay`));
+    ov2.querySelector('textarea').value = t2.ids[0];
+    ov2.querySelector(`.${prefix}-check-list`).click();
+    const rep2 = await waitFor(() => page2.d.querySelector(`.${prefix}-report-overlay`));
+    const text2 = rep2 ? rep2.querySelector(`.${prefix}-report-text`).textContent : '';
+    const row2 = rep2 ? rep2.querySelector(`.${prefix}-report-copy`).value.split('\t') : [];
+    check('без Team Helper: в колонке имя из истории, в сводке причина',
+      row2[10] === 'pay_mena_42' && row2[11] === 'Ivanov Ivan' &&
+      /Сотрудник: справочник Confluence не загрузился \(на странице нет Team Helper/.test(text2), row2.join('|') + '\n' + text2);
   },
 
   async 28() {
@@ -941,11 +973,19 @@ const scenarios = {
     tickets[ids[0]].insideComment = 'старый // Sent to agent';
     tickets[ids[0]].agentFiles = ['BTDocuments/1/x/a1.png'];
     tickets[ids[1]].externalStatus = '209 Sent for processing (M)';
+    tickets[ids[0]].history = [
+      { date: '2026-12-01 10:00:00', admin: 'pay_support_mena_2' },
+      { date: '2026-11-30 10:00:00', admin: 'pay_mena_11', name: 'Petrova Anna' },
+    ];
     // Страница с бетой и отдельным скриптом сразу — как у человека, у
     // которого включены оба
+    // Отдельный скрипт сам читает Confluence (GM_xmlhttpRequest) — как In Progress Finder
     const page = createPage({
       which: 'beta', also: ['state'], tickets, onScreen: ['19999999', ids[0]],
-      behaviour: { listApi: true, hiddenFromFilter: [ids[2]] },
+      behaviour: {
+        listApi: true, hiddenFromFilter: [ids[2]],
+        confluenceRows: [['pay_mena_11', 'Петрова Анна', 'Team B // Оператор', 'petrova.a', '']],
+      },
     });
     const { d, w, site } = page;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -966,9 +1006,14 @@ const scenarios = {
       /Transaction ID: заполнен 1, пусто 1/.test(text) && /Agent's files: есть файлы 1, пусто 1/.test(text), text);
     const tsv = rep.querySelector('.th-ticket-state-report-copy').value.split('\n').map((l) => l.split('\t'));
     check('таблица в порядке списка', tsv.map((r) => r[0]).join(',') === [ids[1], ids[0], ids[2]].join(',') &&
-      tsv[1].join('|') === `${ids[0]}|Approved (M)|24085716901|старый // Sent to agent|1810634943|Algeria|ref_1x|Agent One|Miruca BaridiMob Algeria|2026-12-01 10:00:00`,
+      tsv[1].join('|') === `${ids[0]}|Approved (M)|24085716901|старый // Sent to agent|1810634943|Algeria|ref_1x|Agent One|Miruca BaridiMob Algeria|2026-12-01 10:00:00|pay_mena_11|Team B // Оператор // Петрова Анна` &&
+      tsv[0].length === 12 && tsv[0][10] === '' && tsv[0][11] === '',
       tsv.map((r) => r.join('|')).join('\n'));
     check('запрос списка повторён самим скриптом', site.listQueries.length >= 1, JSON.stringify(site.listQueries.length));
+    check('Confluence прочитан один раз, со страницы «Расшифровка логинов L2 PS»',
+      site.confluenceRequests.length === 1 && /doc\.office\.lan\/spaces\/MENA\/pages\/663814054\//.test(site.confluenceRequests[0]),
+      JSON.stringify(site.confluenceRequests));
+    check('справочник отдан и бете на той же странице', typeof w.__thAdminDirectoryRows === 'function');
     check('ничего не открывалось и не сохранялось', site.modalOpens.length === 0 && site.saves.length === 0);
     rep.querySelector('.th-ticket-state-report-download-state').click();
     const buf = await new Promise((res) => {
@@ -980,7 +1025,7 @@ const scenarios = {
     const sh = x['xl/worksheets/sheet1.xml'] || '';
     check('Excel: имя, лист, 3 строки, автофильтр',
       /^sostoyanie-tiketov_/.test(site.downloads.at(-1) || '') && /<sheet name="Тикеты"/.test(x['xl/workbook.xml'] || '') &&
-      (sh.match(/<c r="A\d+"/g) || []).length === 4 && sh.includes('<autoFilter ref="A1:J4"/>'), sh.slice(0, 600));
+      (sh.match(/<c r="A\d+"/g) || []).length === 4 && sh.includes('<autoFilter ref="A1:L4"/>'), sh.slice(0, 600));
 
     // Бета на той же странице по-прежнему работает: свой прогон, свой отчёт
     [...rep.querySelectorAll('button')].find((b) => b.textContent === 'Закрыть').click();
