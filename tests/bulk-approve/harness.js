@@ -215,7 +215,7 @@ function createPage({ which = process.env.TARGET || 'beta', tickets, onScreen, b
     w.fetch = async (url, init = {}) => {
       await new Promise((r) => setTimeout(r, 2));
       // История тикета — как окно History: форма ticketId=…&is_iframe=1,
-      // ответ { success, data: [{ dateEdit, … }] }. t.history — даты записей
+      // ответ { success, data: [{ dateEdit, adminProcessedLogin, … }] }. t.history — записи
       // (по умолчанию одна запись), t.historyFails — ответить 500
       if (String(url).includes('paymentsupporthistory')) {
         const id = new URLSearchParams(String(init.body || '')).get('ticketId');
@@ -225,10 +225,18 @@ function createPage({ which = process.env.TARGET || 'beta', tickets, onScreen, b
           return textResponse(200, '<!DOCTYPE html><html><body>Login</body></html>');
         }
         if (t && t.historyFails) return textResponse(500, 'Server Error');
-        const dates = t ? (t.history || ['2026-12-01 10:00:00']) : [];
+        // Запись — дата строкой или { date, admin, name } (колонка Admin:
+        // adminProcessedLogin / adminProcessedName)
+        const entries = t ? (t.history || ['2026-12-01 10:00:00']) : [];
         return textResponse(200, JSON.stringify({
           success: true,
-          data: dates.map((dateEdit) => ({ dateEdit, nameExternalStatus: t.externalStatus })),
+          data: entries.map((e) => {
+            const r = typeof e === 'string' ? { date: e } : e;
+            return {
+              dateEdit: r.date, nameExternalStatus: t.externalStatus,
+              adminProcessedLogin: r.admin || '', adminProcessedName: r.name || '',
+            };
+          }),
         }));
       }
       let body = {};
