@@ -806,7 +806,7 @@ const scenarios = {
   },
 
   async 27() {
-    console.log('\n[27] Состояние тикетов — только читает: статус, Transaction ID, Inside comment, User ID, ГЕО, реферал, агент, субагент, Date of ticket update, последний pay_mena + Excel по статусам (0.30 / 0.39 / 0.40, 3.7.0 / 3.8.0)');
+    console.log('\n[27] Состояние тикетов — только читает: статус, Transaction ID, Inside comment, User ID, ГЕО, реферал, агент, субагент, Date of ticket update, последний pay_mena, финальные статусы + Excel с «Итогами» и по статусам (0.30 / 0.39 / 0.40 / 0.41, 3.7.0 / 3.8.0 / 3.9.0)');
     const { tickets, ids } = makeTickets(4);
     tickets[ids[0]].txId = '24085716901';
     tickets[ids[0]].insideComment = 'старый // Sent to agent';
@@ -828,6 +828,7 @@ const scenarios = {
     tickets[ids[1]].referral = '';
     tickets[ids[1]].agent = 'Agent Two';
     tickets[ids[2]].insideComment = 'строка\tс табуляцией\nи переносом';
+    tickets[ids[2]].externalStatus = '246 Closed (M)';
     tickets[ids[2]].historyFails = true;
     // Справочник отдаёт Team Helper на той же странице
     const teamHelperRows = [
@@ -853,8 +854,11 @@ const scenarios = {
     const text = rep ? rep.querySelector(`.${prefix}-report-text`).textContent : '';
     check('сводка: проверено 4, нашёл 3, не нашёл 1',
       /Проверено: 4 \(список\), сайт нашёл: 3/.test(text) && /сайт не нашёл по фильтру: 1/.test(text), text);
+    check('сводка: финальные статусы — 1 из 3 (246 Closed), остальные шесть с нулями',
+      /В финальном статусе: 1 из 3 \(33%\), не в финальном: 2/.test(text) && /• 246 Closed \(M\): 1/.test(text) &&
+      /• 225 Approved by agent \(M\): 0/.test(text) && /• 231 Adjusted the amount \(Deposit\) \(M\): 0/.test(text), text);
     check('сводка: статусы, Transaction ID, Agent\'s files, история не загрузилась у 1',
-      /Approved \(M\): 2/.test(text) && /209 Sent for processing \(M\): 1/.test(text) &&
+      /Approved \(M\): 1/.test(text) && /246 Closed \(M\): 1/.test(text) && /209 Sent for processing \(M\): 1/.test(text) &&
       /Transaction ID: заполнен 1, пусто 2/.test(text) && /Agent's files: есть файлы 1, пусто 2/.test(text) &&
       /Date of ticket update и Последний pay_mena: история не загрузилась у 1/.test(text), text);
     check('история читалась только у найденных тикетов', [...new Set(site.historyQueries)].sort().join(',') === [ids[0], ids[1], ids[2]].sort().join(','),
@@ -884,11 +888,18 @@ const scenarios = {
     });
     fs.writeFileSync(`${__dirname}/last-ticket-state.xlsx`, buf);
     const x = readStoredZip(buf);
-    const sh = x['xl/worksheets/sheet1.xml'] || '';
+    const sum = x['xl/worksheets/sheet1.xml'] || '';
+    const sh = x['xl/worksheets/sheet2.xml'] || '';
     const wb = x['xl/workbook.xml'] || '';
+    check('лист «Итоги»: проверено, финальный статус жирным, по каждому финальному, без автофильтра',
+      /<t>Проверено тикетов<\/t><\/is><\/c><c r="B2" s="4"><v>4<\/v>/.test(sum) &&
+      /<t>В финальном статусе<\/t><\/is><\/c><c r="B6" s="4"><v>1<\/v>/.test(sum) &&
+      /<t>246 Closed \(M\)<\/t><\/is><\/c><c r="B7" s="2"><v>1<\/v>/.test(sum) &&
+      /<t>Не в финальном статусе<\/t><\/is><\/c><c r="B13" s="4"><v>2<\/v>/.test(sum) &&
+      !/autoFilter/.test(sum) && !/localSheetId="0"/.test(wb), sum);
     check('имя файла', /^sostoyanie-tiketov_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}\.xlsx$/.test(site.downloads.at(-1) || ''), site.downloads.at(-1));
     check('листы: «Тикеты», по статусу от самого частого, «Сайт не нашёл»',
-      /<sheet name="Тикеты" sheetId="1".*<sheet name="Approved \(M\)" sheetId="2".*<sheet name="209 Sent for processing \(M\)" sheetId="3".*<sheet name="Сайт не нашёл" sheetId="4"/.test(wb), wb);
+      /<sheet name="Итоги" sheetId="1".*<sheet name="Тикеты" sheetId="2".*<sheet name="246 Closed \(M\)" sheetId="3".*<sheet name="Approved \(M\)" sheetId="4".*<sheet name="209 Sent for processing \(M\)" sheetId="5".*<sheet name="Сайт не нашёл" sheetId="6"/.test(wb), wb);
     check('шапка по порядку',
       /<t>Ticket ID<\/t>.*<t>External Status<\/t>.*<t>Transaction ID<\/t>.*<t>Inside comment<\/t>.*<t>User ID<\/t>.*<t>ГЕО<\/t>.*<t>Реферал<\/t>.*<t>Агент<\/t>.*<t>Субагент<\/t>.*<t>Date of ticket update<\/t>.*<t>Последний pay_mena<\/t>.*<t>Сотрудник \(команда \/\/ должность \/\/ ФИО\)<\/t>/.test(sh) &&
       !/Agent's files/.test(sh), sh.slice(0, 1600));
@@ -897,9 +908,11 @@ const scenarios = {
     check('в файле: транзакция числом, комментарий и дата текстом',
       sh.includes('<v>24085716901</v>') && sh.includes('<t>старый // Sent to agent</t>') && sh.includes('<t>2026-12-02 18:45:10</t>') && sh.includes('<t>pay_mena_42</t>') && sh.includes('<t>Team A // Платежник // Иванов Иван</t>'), sh);
     check('автофильтр на всю таблицу', sh.includes('<autoFilter ref="A1:L5"/>'), sh.slice(-200));
-    const sh2 = x['xl/worksheets/sheet2.xml'] || '';
-    check('лист Approved (M): 2 тикета в порядке списка',
-      (sh2.match(/<c r="A\d+"/g) || []).length === 3 && sh2.includes(`<c r="A2" s="2"><v>${ids[2]}</v>`) && sh2.includes(`<c r="A3" s="2"><v>${ids[0]}</v>`), sh2);
+    const sh3 = x['xl/worksheets/sheet3.xml'] || '';
+    const sh4 = x['xl/worksheets/sheet4.xml'] || '';
+    check('листы по статусам: 246 Closed (M) — 1 тикет, Approved (M) — 1',
+      (sh3.match(/<c r="A\d+"/g) || []).length === 2 && sh3.includes(`<c r="A2" s="2"><v>${ids[2]}</v>`) &&
+      (sh4.match(/<c r="A\d+"/g) || []).length === 2 && sh4.includes(`<c r="A2" s="2"><v>${ids[0]}</v>`), sh3 + '\n' + sh4);
 
     // Без Team Helper на странице справочника нет — имя из истории и причина в сводке
     const t2 = makeTickets(1);
@@ -1002,7 +1015,7 @@ const scenarios = {
     const rep = await waitFor(() => d.querySelector('.th-ticket-state-report-overlay'));
     const text = rep ? rep.querySelector('.th-ticket-state-report-text').textContent : '';
     check('сводка как у кнопки беты',
-      /Проверено: 3 \(список\), сайт нашёл: 2/.test(text) && /сайт не нашёл по фильтру: 1/.test(text) &&
+      /Проверено: 3 \(список\), сайт нашёл: 2/.test(text) && /В финальном статусе: 0 из 2 \(0%\), не в финальном: 2/.test(text) && /сайт не нашёл по фильтру: 1/.test(text) &&
       /Transaction ID: заполнен 1, пусто 1/.test(text) && /Agent's files: есть файлы 1, пусто 1/.test(text), text);
     const tsv = rep.querySelector('.th-ticket-state-report-copy').value.split('\n').map((l) => l.split('\t'));
     check('таблица в порядке списка', tsv.map((r) => r[0]).join(',') === [ids[1], ids[0], ids[2]].join(',') &&
@@ -1022,9 +1035,9 @@ const scenarios = {
       fr.readAsArrayBuffer(site.blobs.at(-1));
     });
     const x = readStoredZip(buf);
-    const sh = x['xl/worksheets/sheet1.xml'] || '';
-    check('Excel: имя, лист, 3 строки, автофильтр',
-      /^sostoyanie-tiketov_/.test(site.downloads.at(-1) || '') && /<sheet name="Тикеты"/.test(x['xl/workbook.xml'] || '') &&
+    const sh = x['xl/worksheets/sheet2.xml'] || '';
+    check('Excel: имя, «Итоги» первым, 3 строки, автофильтр',
+      /^sostoyanie-tiketov_/.test(site.downloads.at(-1) || '') && /<sheet name="Итоги" sheetId="1".*<sheet name="Тикеты" sheetId="2"/.test(x['xl/workbook.xml'] || '') &&
       (sh.match(/<c r="A\d+"/g) || []).length === 4 && sh.includes('<autoFilter ref="A1:L4"/>'), sh.slice(0, 600));
 
     // Бета на той же странице по-прежнему работает: свой прогон, свой отчёт
