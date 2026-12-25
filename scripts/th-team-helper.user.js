@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         TH Management — Team Helper
 // @namespace    th-management-team-helper
-// @version      1.50
-// @description  Четырнадцать помощников в одном скрипте: превью вложений при наведении с полноэкранным просмотром (поворот на 90° и масштабирование колесом мыши), тултип на статусе тикета (для закрытых — предыдущий статус и кто его выставил, для In progress и In progress (M) — у кого в работе; с именем и отделом из справочника админов), поиск лимитов по странице Confluence при выделении текста, справочник админов (имя и отдел по логину) в окне истории тикета, автоподстановка своего Reddy ID в модалку экспорта файла, автоподстановка диапазона дат в фильтр, кнопка «Данные тикета» в форме редактирования и в каждой строке таблицы, которая копирует собранные поля и опциональный шаблон комментария в буфер обмена, кнопка «Добавить шаблонный комментарий» над Comment (internal) с готовыми текстами по статусу тикета, компактные кнопки вместо длинных ссылок на файлы в таблице, копирование значения любой ячейки по клику, копирование всего столбца кнопкой на заголовке, обмен сохранёнными фильтрами с коллегами через текстовый код и значок у Transaction ID, который показывает скрин, приложенный к транзакции в отчётах Deposit requests и Withdrawal requests (отчёт выбирается по типу тикета; у тикетов SMP M — скрин вывода с send-me-pay), а выделение номера в поле Agent wallet показывает, какому субагенту принадлежит кошелёк, по листу Payment references (у тикетов SMP M — какому провайдеру на send-me-pay). На страницах отчётов requestwithdrawal и requestrefill работает только превью вложений. Каждую функцию можно включить или выключить в блоке CONFIG или через панель настроек на странице (кнопка в левом нижнем углу).
+// @version      1.51
+// @description  Четырнадцать помощников в одном скрипте: превью вложений при наведении с полноэкранным просмотром (поворот на 90° и масштабирование колесом мыши), тултип на статусе тикета (для закрытых — предыдущий статус и кто его выставил, для In progress и In progress (M) — статус до In progress и у кого в работе; с именем и отделом из справочника админов), поиск лимитов по странице Confluence при выделении текста, справочник админов (имя и отдел по логину) в окне истории тикета, автоподстановка своего Reddy ID в модалку экспорта файла, автоподстановка диапазона дат в фильтр, кнопка «Данные тикета» в форме редактирования и в каждой строке таблицы, которая копирует собранные поля и опциональный шаблон комментария в буфер обмена, кнопка «Добавить шаблонный комментарий» над Comment (internal) с готовыми текстами по статусу тикета, компактные кнопки вместо длинных ссылок на файлы в таблице, копирование значения любой ячейки по клику, копирование всего столбца кнопкой на заголовке, обмен сохранёнными фильтрами с коллегами через текстовый код и значок у Transaction ID, который показывает скрин, приложенный к транзакции в отчётах Deposit requests и Withdrawal requests (отчёт выбирается по типу тикета; у тикетов SMP M — скрин вывода с send-me-pay), а выделение номера в поле Agent wallet показывает, какому субагенту принадлежит кошелёк, по листу Payment references (у тикетов SMP M — какому провайдеру на send-me-pay). На страницах отчётов requestwithdrawal и requestrefill работает только превью вложений. Каждую функцию можно включить или выключить в блоке CONFIG или через панель настроек на странице (кнопка в левом нижнем углу).
 // @match        https://th-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://my-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://managment.io/en/admin/backoffice/paymentsupport*
@@ -116,7 +116,8 @@
       // 'credited (m)', 'duplicated ticket'.
       triggers: ['closed', 'closed (m)'],
       // Для каких значений External Status показывать, у кого тикет
-      // в работе — Admin username из самой свежей записи истории
+      // в работе (Admin username из самой свежей записи истории) и какой
+      // статус был до того, как его взяли в работу
       inWorkTriggers: ['in progress', 'in progress (m)'],
       // Эндпоинт истории тикета
       historyUrl: '/admin/backoffice/paymentsupporthistory',
@@ -1495,7 +1496,7 @@
     // Запись живёт CFG.cacheTtl — см. комментарий в CONFIG.
     const cache = new Map();
 
-    const LABELS = { prev: 'Предыдущий статус', setBy: 'Статус выставил', inWork: 'В работе у' };
+    const LABELS = { prev: 'Предыдущий статус', setBy: 'Статус выставил', inWork: 'В работе у', beforeWork: 'Статус до In progress' };
 
     // Имя и отдел по логину — из справочника админов (общий загрузчик
     // loadAdminDirectory, см. раздел 6). Тумблер «Справочник админов»
@@ -1530,10 +1531,9 @@
       }
       const who = section(state.mode === 'prev' ? LABELS.setBy : LABELS.inWork, escapeHtml(state.login)) +
         personHtml(state.person);
-      tt.innerHTML = state.mode === 'prev'
-        ? section(LABELS.prev, state.prev === null ? 'Не найдено' : escapeHtml(state.prev)) +
-          '<hr class="th-pst-divider">' + who
-        : who;
+      const prevLabel = state.mode === 'prev' ? LABELS.prev : LABELS.beforeWork;
+      tt.innerHTML = section(prevLabel, state.prev === null ? 'Не найдено' : escapeHtml(state.prev)) +
+        '<hr class="th-pst-divider">' + who;
     }
 
     // История идёт от новых к старым. Самая свежая запись о закрытии и
@@ -1558,10 +1558,19 @@
 
     // Кто в работе — Admin username из самой свежей записи (верхняя
     // строка в окне «История тикета», колонка с ключом adminProcessedLogin).
+    // Статус до In progress — первая запись после серии «в работе».
+    // In progress и In progress (M) считаются одной серией: повторные
+    // сохранения и передача тикета другому админу статус «до» не меняют.
     function pickInWork(list) {
       const latest = list[0];
       if (!latest) return null;
-      return { login: String(latest.adminProcessedLogin || '').trim() };
+      const inWork = r => IN_WORK.has((r.nameExternalStatus || '').trim().toLowerCase());
+      const top = list.findIndex(inWork);
+      const before = top === -1 ? null : list.slice(top).find(r => !inWork(r));
+      return {
+        prev: before ? (before.nameExternalStatus || '—') : null,
+        login: String(latest.adminProcessedLogin || '').trim(),
+      };
     }
 
     function fetchHistory(ticketId) {
