@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TH Management — Дубли тикета
 // @namespace    th-management-duplicate-finder
-// @version      0.2
+// @version      0.3
 // @description  Кнопка у каждого тикета в списке платёжных запросов: ищет другие тикеты этого игрока (Main account ID), тикеты с тем же кошельком пользователя, номером перевода и Transaction ID, сравнивает их с исходным и показывает возможные дубли в окне — с оценкой, совпавшими полями и сравнением скриншотов. Только читает: в тикетах ничего не меняется.
 // @match        https://th-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://my-managment.com/en/admin/backoffice/paymentsupport*
@@ -45,7 +45,7 @@
     maxImagesPerTicket: 8,
     maxImageSide: 2400,
     // Ширина картинок в окне и сколько похожих пар показывать сразу
-    shownImageWidth: 720,
+    shownImageWidth: 1080,
     shownPairs: 3,
   };
 
@@ -207,7 +207,7 @@
       if (match.subagent) reasons.push('субагент');
       if (!match.user) reasons.push(b.linked ? 'связанный аккаунт' : 'другой игрок');
 
-      return { level, match, reasons, against, closed: isClosed(b.status) };
+      return { level, match, reasons, against, minutes, closed: isClosed(b.status) };
     }
 
     // Сначала сильные, внутри уровня — уже закрытые, затем где больше совпадений
@@ -471,16 +471,16 @@
     // Что показать человеку. Чеки одного банка совпадают больше чем на 99%,
     // поэтому «есть отличия» — отдельный ответ, а не «почти та же картинка»
     function imageVerdict(found) {
-      if (!found) return { kind: 'different', text: 'картинки разные' };
+      if (!found) return { kind: 'different', text: 'Картинки разные' };
       const fragment = found.area < 0.9;
       if (found.bad.length === 0) {
         return fragment
-          ? { kind: 'fragment', text: 'одна картинка — кусок другой' }
-          : { kind: 'same', text: 'картинки совпадают' };
+          ? { kind: 'fragment', text: 'Одна картинка вырезана из другой' }
+          : { kind: 'same', text: 'Картинки совпадают' };
       }
       return {
         kind: 'marked',
-        text: `${fragment ? 'похоже на кусок другой картинки' : 'картинки очень похожи'}, отличия обведены красным: проверьте цифры`,
+        text: fragment ? 'Похоже на кусок другой картинки, но есть отличия' : 'Картинки похожи, но есть отличия',
       };
     }
 
@@ -502,18 +502,19 @@
   const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const isDark = pageWindow._THEME === 'dark';
   const T = isDark ? {
-    bg: '#1C2128', panel: '#161B22', border: '#30363D', text: '#C9D1D9', strong: '#E6EDF3', dim: '#8B949E',
-    hit: 'rgba(42,191,207,.22)', bad: '#ff7b72',
+    bg: '#1C2128', panel: '#161B22', border: '#30363D', text: '#C9D1D9', strong: '#F0F6FC', dim: '#8B949E',
+    match: '#5FD6E2', matchBg: 'rgba(42,191,207,.14)', hover: '#262C36', red: '#FF7B72', amber: '#E3A03B', gray: '#8B949E',
   } : {
-    bg: '#fff', panel: '#F6F7F8', border: '#DFE1E6', text: '#42526E', strong: '#172B4D', dim: '#6B778C',
-    hit: 'rgba(42,191,207,.20)', bad: '#C9372C',
+    bg: '#fff', panel: '#F4F6F8', border: '#DFE1E6', text: '#42526E', strong: '#172B4D', dim: '#626F86',
+    match: '#0B6E79', matchBg: 'rgba(42,191,207,.14)', hover: '#EBEEF2', red: '#C9372C', amber: '#A35200', gray: '#626F86',
   };
   const ACCENT = '#2ABFCF';
-  const LEVELS = {
-    3: { color: '#D64545', label: 'Почти точно дубль' },
-    2: { color: '#D9822B', label: 'Проверить' },
-    1: { color: '#7A869A', label: 'Слабое совпадение' },
-  };
+  const LEVELS = [
+    { level: 3, color: T.red, title: 'Почти точно дубль', open: true },
+    { level: 2, color: T.amber, title: 'Проверить', open: true },
+    { level: 1, color: T.gray, title: 'Слабое совпадение', open: false },
+    { level: 0, color: T.gray, title: 'Без совпадений', open: false },
+  ];
   const MAIN_KEY_STORE = 'thd-main-account-key';
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -533,40 +534,86 @@
   }
 
   const css = `
-    .thd-btn { display:inline-flex; align-items:center; justify-content:center; height:24px; padding:0 8px; margin-left:6px;
-      border:none; border-radius:5px; background:${ACCENT}; color:#fff; font:600 11px "Open Sans",Tahoma,Arial,sans-serif; cursor:pointer; vertical-align:middle; }
-    .thd-btn:hover { background:#1fa8b8; }
-    #thd-overlay { position:fixed; inset:0; z-index:999990; background:rgba(0,0,0,.5); display:flex; align-items:center; justify-content:center; padding:20px; box-sizing:border-box; }
-    #thd-modal { width:1480px; max-width:100%; max-height:94vh; display:flex; flex-direction:column; background:${T.bg}; color:${T.text};
-      border:1px solid ${T.border}; border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.35); font:12px/1.45 "Open Sans",Tahoma,Arial,sans-serif; }
-    #thd-head { display:flex; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid ${T.border}; }
-    #thd-head h2 { margin:0; flex:1; font-size:15px; font-weight:700; color:${T.strong}; }
-    #thd-body { overflow:auto; padding:14px 16px; }
-    .thd-act { padding:6px 12px; border:1px solid ${T.border}; border-radius:6px; background:${T.panel}; color:${T.strong}; font-size:12px; font-weight:600; font-family:inherit; white-space:nowrap; cursor:pointer; }
-    .thd-act:hover { border-color:${ACCENT}; }
-    .thd-act:disabled { opacity:.6; cursor:default; }
-    .thd-note { margin:0 0 10px; color:${T.dim}; }
-    .thd-warn { margin:0 0 10px; padding:8px 11px; border-radius:6px; border:1px solid #D9822B; color:${T.strong}; background:rgba(217,130,43,.12); }
-    .thd-scroll { overflow-x:auto; }
-    .thd-table { border-collapse:collapse; width:100%; }
-    .thd-table th { text-align:left; padding:6px 8px; font-size:11px; font-weight:600; color:${T.dim}; border-bottom:1px solid ${T.border}; white-space:nowrap; background:none; }
-    .thd-table td { padding:8px; vertical-align:top; border-bottom:1px solid ${T.border}; color:${T.text}; overflow-wrap:anywhere; min-width:64px; text-align:left; background:none; }
-    .thd-table .thd-self td { background:${T.panel}; color:${T.strong}; font-weight:600; }
-    .thd-table td.thd-hit { background:${T.hit}; color:${T.strong}; }
-    .thd-level { display:inline-block; padding:2px 8px; border-radius:999px; color:#fff; font-weight:600; white-space:nowrap; }
-    .thd-why { margin-top:5px; min-width:190px; max-width:260px; }
-    .thd-against { color:${T.bad}; }
-    .thd-closed { display:block; margin-top:3px; font-weight:600; color:${T.bad}; }
-    .thd-id { border:none; background:none; padding:0; color:inherit; font-size:12px; font-weight:600; font-family:inherit; text-decoration:underline; cursor:pointer; }
-    .thd-same-char { background:${T.hit}; }
-    .thd-diff-char { background:#D64545; color:#fff; }
-    .thd-table td.thd-panel { padding:12px 16px 16px; background:${T.panel}; }
-    .thd-panel h3 { margin:12px 0 8px; font-size:13px; font-weight:600; color:${T.strong}; }
-    .thd-panel .thd-note { margin:0; }
-    .thd-pics { display:flex; gap:12px; flex-wrap:wrap; }
-    .thd-pics figure { margin:0; flex:1 1 280px; max-width:460px; }
-    .thd-pics figcaption { margin-bottom:4px; color:${T.dim}; }
-    .thd-pics canvas, .thd-pics img { max-width:100%; max-height:70vh; border:1px solid ${T.border}; }
+    .thd-btn { display:inline-flex; align-items:center; gap:5px; height:24px; padding:0 8px; margin-left:6px; box-sizing:border-box;
+      border:1px solid ${ACCENT}; border-radius:5px; background:transparent; color:${T.match}; font:600 11px/1 "Open Sans",Tahoma,Arial,sans-serif;
+      white-space:nowrap; cursor:pointer; vertical-align:middle; transition:background .12s; }
+    .thd-btn:hover { background:${T.matchBg}; }
+    .thd-btn[data-level="3"] { border-color:${T.red}; color:${T.red}; }
+    .thd-btn[data-level="2"] { border-color:${T.amber}; color:${T.amber}; }
+    .thd-btn[data-level="0"] { border-color:${T.border}; color:${T.dim}; }
+
+    #thd-overlay { position:fixed; inset:0; z-index:999990; background:rgba(9,18,32,.55); display:flex; align-items:center; justify-content:center; padding:24px; box-sizing:border-box; }
+    #thd-modal { width:1320px; max-width:100%; max-height:100%; display:flex; flex-direction:column; overflow:hidden; background:${T.bg}; color:${T.text};
+      border-radius:10px; box-shadow:0 16px 48px rgba(0,0,0,.35); font:13px/1.45 "Open Sans",Tahoma,Arial,sans-serif; font-variant-numeric:tabular-nums; text-align:left; }
+    #thd-modal *, #thd-modal *::before { box-sizing:border-box; }
+    #thd-modal button { font-family:inherit; }
+    #thd-modal :focus-visible, .thd-btn:focus-visible { outline:2px solid ${ACCENT}; outline-offset:2px; }
+
+    #thd-head { padding:16px 20px 14px; border-bottom:1px solid ${T.border}; }
+    .thd-title { display:flex; align-items:center; gap:8px; }
+    .thd-title h2 { margin:0 auto 0 0; font-size:18px; line-height:1.3; font-weight:700; color:${T.strong}; }
+    .thd-summary { margin:4px 0 0; color:${T.text}; }
+    .thd-warn { margin:10px 0 0; padding:8px 12px; border-radius:6px; background:${T.panel}; color:${T.strong}; }
+    .thd-warn::before { content:"!"; display:inline-block; width:16px; height:16px; margin-right:8px; border-radius:50%; background:${T.amber}; color:${T.bg}; font-weight:700; font-size:11px; line-height:16px; text-align:center; }
+
+    .thd-act { height:32px; padding:0 12px; border:1px solid ${T.border}; border-radius:6px; background:${T.bg}; color:${T.strong}; font-size:13px; font-weight:600; white-space:nowrap; cursor:pointer; transition:background .12s; }
+    .thd-act:hover, .thd-act[aria-expanded="true"] { background:${T.hover}; }
+    .thd-act.thd-main { border-color:#0B7A86; background:#0B7A86; color:#fff; }
+    .thd-act.thd-main:hover { background:#096570; }
+    .thd-close { width:32px; padding:0; font-size:20px; line-height:1; border-color:transparent; }
+
+    #thd-body { overflow:auto; overscroll-behavior:contain; flex:1 1 auto; min-height:0; }
+    .thd-table { width:100%; min-width:1080px; table-layout:fixed; border-collapse:separate; border-spacing:0; margin:0; }
+    .thd-table th, .thd-table td { height:auto; border:0; text-align:left; vertical-align:top; overflow-wrap:anywhere; white-space:normal; }
+    .thd-table thead th { position:sticky; top:0; z-index:3; height:32px; padding:0 12px; vertical-align:middle; background:${T.bg}; color:${T.dim}; font-size:12px; font-weight:600; }
+    .thd-table td { padding:12px; background:${T.bg}; color:${T.text}; border-bottom:1px solid ${T.border}; font-size:13px; }
+    .thd-table th:first-child, .thd-table td:first-child { padding-left:20px; }
+    .thd-table th:last-child, .thd-table td:last-child { padding-right:20px; }
+    .thd-table .thd-self td { position:sticky; top:32px; z-index:2; background:${T.panel}; color:${T.strong}; border-top:1px solid ${T.border}; }
+
+    .thd-table .thd-group td { padding:18px 20px 6px; border-bottom:1px solid ${T.border}; }
+    .thd-group button { display:inline-flex; align-items:center; gap:8px; padding:0; border:0; background:none; font-size:14px; font-weight:700; cursor:pointer; }
+    .thd-group button::before { content:""; width:7px; height:7px; border-right:2px solid; border-bottom:2px solid; transform:rotate(-45deg); transition:transform .12s; }
+    .thd-group button[aria-expanded="true"]::before { transform:translateY(-2px) rotate(45deg); }
+    .thd-count { font-weight:600; color:${T.dim}; }
+
+    .thd-line { display:block; }
+    .thd-line + .thd-line { margin-top:4px; }
+    .thd-label { display:block; font-size:11px; color:${T.dim}; font-weight:400; }
+    .thd-hit { padding:0 5px; margin-left:-5px; border-radius:4px; background:${T.matchBg}; color:${T.match}; font-weight:600; -webkit-box-decoration-break:clone; box-decoration-break:clone; }
+    .thd-sub { display:block; margin-top:2px; font-size:12px; color:${T.dim}; font-weight:400; }
+    .thd-closed { color:${T.red}; font-weight:600; }
+    .thd-remarks { margin:6px 0 0; padding:0; list-style:none; font-size:12px; color:${T.strong}; }
+    .thd-remarks .thd-against { color:${T.red}; }
+    .thd-id { padding:0; border:0; background:none; color:${T.strong}; font-size:14px; font-weight:700; cursor:pointer; }
+    .thd-id::after { content:""; display:inline-block; width:9px; height:10px; margin-left:7px; border:1.5px solid ${T.dim}; border-radius:2px; box-shadow:2px -2px 0 -0.5px ${T.bg}, 2px -2px 0 1px ${T.dim}; opacity:.75; }
+    .thd-id:hover { color:${T.match}; }
+    .thd-id.thd-ok::after { width:5px; height:10px; border-width:0 2px 2px 0; border-color:${T.match}; border-radius:0; box-shadow:none; transform:rotate(45deg); opacity:1; }
+    .thd-diff-char { background:${T.red}; color:${T.bg}; border-radius:2px; }
+
+    .thd-empty { padding:44px 20px; text-align:center; }
+    .thd-empty strong { display:block; margin-bottom:4px; font-size:16px; color:${T.strong}; }
+    .thd-bar { height:3px; margin-top:12px; border-radius:2px; overflow:hidden; background:${T.border}; }
+    .thd-bar::before { content:""; display:block; width:30%; height:100%; background:${ACCENT}; animation:thd-run 1.1s ease-in-out infinite alternate; }
+    @keyframes thd-run { from { transform:translateX(0); } to { transform:translateX(233%); } }
+
+    .thd-table td.thd-panel { padding:16px 20px 20px; background:${T.panel}; }
+    .thd-panel .thd-note { margin:0; color:${T.text}; }
+    .thd-pair { margin-top:16px; }
+    .thd-pair h3 { margin:0; font-size:14px; font-weight:700; color:${T.strong}; }
+    .thd-pair p { margin:2px 0 0; color:${T.dim}; }
+    .thd-pics { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:10px; align-items:start; }
+    .thd-pics figure { margin:0; padding:12px; background:${T.bg}; border-radius:8px; text-align:center; }
+    .thd-pics figcaption { margin-bottom:8px; font-weight:600; color:${T.strong}; }
+    .thd-pics canvas { max-width:100%; max-height:52vh; vertical-align:top; cursor:zoom-in; }
+    .thd-pics.thd-zoom canvas { width:100%; max-height:none; cursor:zoom-out; }
+
+    #thd-foot { display:flex; align-items:center; gap:16px; padding:10px 20px; border-top:1px solid ${T.border}; font-size:12px; color:${T.dim}; }
+    #thd-foot span { margin-right:auto; }
+    .thd-link { padding:0; border:0; background:none; color:${T.dim}; font-size:12px; text-decoration:underline; cursor:pointer; }
+    .thd-link:hover { color:${T.strong}; }
+    @media (max-width:700px) { #thd-overlay { padding:0; } #thd-modal { height:100%; border-radius:0; } .thd-title { flex-wrap:wrap; } .thd-title h2 { flex:1 1 60%; } .thd-main { order:3; } }
+    @media (prefers-reduced-motion:reduce) { .thd-bar::before { animation:none; width:100%; } .thd-group button::before { transition:none; } }
   `;
   document.head.append(el('style', { id: 'thd-style', textContent: css }));
 
@@ -771,7 +818,7 @@
       notes.push(`Не нашёл в ответе сайта: ${missing.join(', ')}. Включите эти колонки в Column settings. Если не поможет, нажмите «Диагностика» и пришлите текст.`);
     }
     const diagnostics = [
-      `Дубли тикета 0.2, ${location.hostname}`,
+      `Дубли тикета 0.3, ${location.hostname}`,
       `Поля ответа: ${[...new Set(first.rows.flatMap((r) => Object.keys(r)))].join(', ')}`,
       `Узнал: ${JSON.stringify(fields)}`,
       `Поля запроса страницы: ${pageKeys.join(', ') || 'запрос не пойман'}`,
@@ -932,7 +979,7 @@
     const scale = Math.min(1, CONFIG.maxImageSide / side);
     let ca = draw(a.bitmap, scale);
     let cb = draw(b.bitmap, scale);
-    if (a.digest === b.digest) return { ca: toShow(ca), cb: toShow(cb), verdict: { kind: 'same', text: 'это один и тот же файл' } };
+    if (a.digest === b.digest) return { ca: toShow(ca), cb: toShow(cb), verdict: { kind: 'same', text: 'Это один и тот же файл' } };
     let found = await locateImages(gray(ca), gray(cb));
     const ratioA = a.bitmap.width / a.bitmap.height;
     const ratioB = b.bitmap.width / b.bitmap.height;
@@ -1026,16 +1073,18 @@
     status.textContent = parts.join(' ');
     similar.sort((p, q) => order[q.verdict.kind] - order[p.verdict.kind]);
     const show = (list) => list.forEach((p) => {
-      box.append(
-        el('h3', { textContent: p.verdict.text[0].toUpperCase() + p.verdict.text.slice(1) }),
-        el('div', { class: 'thd-pics' },
-          el('figure', {}, el('figcaption', { textContent: self.ticketId }), p.ca),
-          el('figure', {}, el('figcaption', { textContent: other.ticketId }), p.cb)));
+      const pics = el('div', { class: 'thd-pics', title: 'Нажмите, чтобы увеличить обе картинки' },
+        el('figure', {}, el('figcaption', { textContent: `Проверяемый ${self.ticketId}` }), p.ca),
+        el('figure', {}, el('figcaption', { textContent: other.ticketId }), p.cb));
+      pics.addEventListener('click', (e) => { if (e.target.tagName === 'CANVAS') pics.classList.toggle('thd-zoom'); });
+      const hint = { marked: 'Отличия обведены красным, сверьте цифры.', fragment: 'Найденное место обведено на большой картинке.' }[p.verdict.kind];
+      box.append(el('section', { class: 'thd-pair' },
+        el('h3', { textContent: p.verdict.text }), hint ? el('p', { textContent: hint }) : null, pics));
     });
     show(similar.slice(0, CONFIG.shownPairs));
     const hidden = similar.slice(CONFIG.shownPairs);
     if (hidden.length > 0) {
-      const more = el('button', { type: 'button', class: 'thd-act', style: 'margin-top:12px', textContent: `Показать ещё пары (${hidden.length})` });
+      const more = el('button', { type: 'button', class: 'thd-act', style: 'margin-top:16px', textContent: `Показать ещё пары (${hidden.length})` });
       more.addEventListener('click', () => { more.remove(); show(hidden); });
       box.append(more);
     }
@@ -1063,7 +1112,7 @@
       if (wasOpen) return;
       const box = ready.get(ticket.ticketId) || el('div');
       const row = el('tr', {}, el('td', { class: 'thd-panel', colSpan: afterRow.children.length }, box));
-      const panel = { row, button, label: button.textContent, stopped: false };
+      const panel = { row, button, after: afterRow, label: button.textContent, stopped: false };
       current = panel;
       button.textContent = 'Свернуть';
       button.setAttribute('aria-expanded', 'true');
@@ -1075,153 +1124,241 @@
         box.replaceChildren(el('p', { class: 'thd-note', textContent: `Сравнить не получилось: ${e.message}.` }));
       }
     }
-    return { toggle, close };
+    const isUnder = (row) => !!current && current.after === row;
+    return { toggle, close, isUnder };
   }
 
   // ── Окно ───────────────────────────────────────────────────────────
-  function copyButton(text, getValue, cls) {
-    const b = el('button', { type: 'button', class: cls, textContent: text, title: 'Скопировать' });
-    b.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(getValue());
-        b.textContent = 'Скопировано';
-      } catch (e) {
-        b.textContent = 'Не скопировалось';
-      }
-      setTimeout(() => { b.textContent = text; }, 1200);
-    });
-    return b;
+  async function copy(text, button, okText) {
+    const label = button.textContent;
+    let ok = true;
+    try { await navigator.clipboard.writeText(text); } catch (e) { ok = false; }
+    if (button.classList.contains('thd-id')) {
+      button.classList.toggle('thd-ok', ok);
+      setTimeout(() => button.classList.remove('thd-ok'), 1200);
+      return;
+    }
+    // Ширину держим, чтобы соседние кнопки не прыгали
+    button.style.minWidth = `${button.offsetWidth}px`;
+    button.disabled = true;
+    button.textContent = ok ? okText : 'Не скопировалось';
+    setTimeout(() => { button.textContent = label; button.disabled = false; }, 1200);
   }
 
-  // Похожие номера: где цифры разошлись, видно сразу
-  function numberCell(value, own, result) {
-    if (!result || !result.match.numberSimilar || value.length !== own.length) return value || '—';
-    return [...value].map((ch, i) => el('span', { class: ch === own[i] ? 'thd-same-char' : 'thd-diff-char', textContent: ch }));
+  // Значение в ячейке: совпавшее с проверяемым тикетом подсвечено
+  function value(text, hit) {
+    return el('span', { class: hit ? 'thd-hit' : '', textContent: text || '—' });
+  }
+
+  function line(label, node, sub) {
+    return el('span', { class: 'thd-line' }, el('span', { class: 'thd-label', textContent: label }), node,
+      sub ? el('span', { class: 'thd-sub', textContent: sub }) : null);
+  }
+
+  const sub = (text) => (text ? el('span', { class: 'thd-sub', textContent: text }) : null);
+
+  function timeRemark(r) {
+    if (r.match.time) return r.minutes < 1 ? 'в ту же минуту' : `разница ${Math.round(r.minutes)} мин`;
+    if (r.match.minute) return 'минуты те же, часы другие';
+    return r.match.date ? 'в тот же день' : '';
+  }
+
+  function numberNode(t, self, r) {
+    if (!r || !r.match.numberSimilar || t.transferNumber.length !== self.transferNumber.length) {
+      return value(t.transferNumber, r && (r.match.number || r.match.numberCross));
+    }
+    // Похожий номер: сразу видно, какая цифра другая
+    return el('span', { class: 'thd-hit' }, [...t.transferNumber].map((ch, i) => (ch === self.transferNumber[i]
+      ? ch : el('span', { class: 'thd-diff-char', textContent: ch }))));
   }
 
   const COLUMNS = [
-    ['Ticket ID', null],
-    ['Статус', (t) => t.status],
-    ['Сумма', (t) => t.amount, (m) => m.amount],
-    ['Дата платежа', (t) => t.paymentDate, (m) => m.time || m.minute || m.date],
-    ['User ID', (t) => t.userId, (m) => m.user],
-    ['Кошелёк пользователя', (t) => t.userWallet, (m) => m.userWallet],
-    ['Кошелёк агента', (t) => t.agentWallet, (m) => m.agentWallet],
-    ['Номер перевода', (t) => t.transferNumber, (m) => m.number || m.numberCross],
-    ['Transaction ID', (t) => t.transactionId, (m) => m.transaction || m.numberCross],
-    ['Субагент', (t) => t.subagent, (m) => m.subagent],
-    ['Создан', (t) => t.created],
+    ['Тикет', 21], ['Сумма и платёж', 14], ['Игрок', 11], ['Кошельки', 17], ['Номера', 16], ['Субагент', 13], ['Скриншоты', 12],
   ];
 
-  function ticketRow(self, result, onCompare) {
-    const t = result ? result.ticket : self;
-    const tr = el('tr', { class: result ? '' : 'thd-self' });
-    const verdict = el('td');
-    if (!result) {
-      verdict.append('Проверяемый тикет');
-    } else {
-      const level = LEVELS[result.level];
-      if (level) verdict.append(el('span', { class: 'thd-level', style: `background:${level.color}`, textContent: level.label }));
-      verdict.append(el('div', { class: 'thd-why', textContent: `Совпало: ${result.reasons.filter((r) => !/игрок$|аккаунт$/.test(r)).join(', ') || 'только игрок'}` }));
-      const person = result.reasons.find((r) => /игрок$|аккаунт$/.test(r));
-      if (person) verdict.append(el('div', { textContent: person[0].toUpperCase() + person.slice(1) }));
-      if (result.against.length > 0) verdict.append(el('div', { class: 'thd-against', textContent: `Против: ${result.against.join(', ')}` }));
+  function ticketRow(self, r, onCompare) {
+    const t = r ? r.ticket : self;
+    const m = r ? r.match : {};
+    const tr = el('tr', { class: r ? '' : 'thd-self' });
+
+    const id = el('button', { type: 'button', class: 'thd-id', title: 'Скопировать Ticket ID', textContent: t.ticketId });
+    id.addEventListener('click', () => copy(t.ticketId, id));
+    const remarks = [];
+    if (r) {
+      // Только то, чего не видно по подсветке в ячейках
+      if (m.file) remarks.push(['Приложен тот же файл']);
+      if (m.numberCross) remarks.push(['Номер перевода одного равен Transaction ID другого']);
+      if (m.numberSimilar) remarks.push(['Номера перевода похожи']);
+      r.against.filter((x) => r.level > 0 || x !== 'сумма разная')
+        .forEach((x) => remarks.push([x[0].toUpperCase() + x.slice(1), 'thd-against']));
     }
-    tr.append(verdict);
-    COLUMNS.forEach(([name, get, hit]) => {
-      const td = el('td');
-      if (name === 'Ticket ID') td.append(copyButton(t.ticketId, () => t.ticketId, 'thd-id'));
-      else if (name === 'Номер перевода') td.append(...[numberCell(t.transferNumber, self.transferNumber, result)].flat());
-      else td.append(get(t) || '—');
-      if (name === 'Статус' && result && result.closed) td.append(el('span', { class: 'thd-closed', textContent: 'уже закрыт' }));
-      if (result && hit && hit(result.match)) td.classList.add('thd-hit');
-      tr.append(td);
-    });
+    const ticket = el('td', {}, id,
+      el('span', { class: 'thd-sub' }, r && r.closed ? el('span', { class: 'thd-closed', textContent: `${t.status}, уже закрыт` }) : t.status || '—'),
+      t.created ? sub(`создан ${t.created.replace(/:\d\d$/, '')}`) : null,
+      remarks.length > 0 ? el('ul', { class: 'thd-remarks' }, remarks.map(([text, cls]) => el('li', { class: cls || '', textContent: text }))) : null);
+
+    const person = r && !m.user ? (t.linked ? 'связанный аккаунт' : 'другой игрок') : '';
     const shots = el('td');
     const count = imagesOf(t).length;
-    if (!result) shots.append(String(count));
-    else if (count > 0 && imagesOf(self).length > 0) {
+    if (!r || count === 0 || imagesOf(self).length === 0) {
+      shots.append(count > 0 ? String(count) : 'нет');
+    } else {
       const b = el('button', { type: 'button', class: 'thd-act', textContent: `Сравнить (${count})` });
       b.setAttribute('aria-expanded', 'false');
       b.addEventListener('click', () => onCompare(t, tr, b));
       shots.append(b);
-    } else shots.append('—');
-    tr.append(shots);
+    }
+    tr.append(ticket,
+      el('td', {}, value(t.amount, m.amount), el('span', { class: 'thd-line' }, value(t.paymentDate, m.time || m.minute)), r ? sub(timeRemark(r)) : null),
+      el('td', {}, value(t.userId, m.user), sub(person)),
+      el('td', {}, line('пользователя', value(t.userWallet, m.userWallet)), line('агента', value(t.agentWallet, m.agentWallet))),
+      el('td', {}, line('перевода', numberNode(t, self, r)), line('Transaction ID', value(t.transactionId, m.transaction || m.numberCross))),
+      el('td', {}, value(t.subagent, m.subagent)),
+      shots);
     return tr;
   }
 
-  function resultTable(self, results, onCompare) {
-    return el('div', { class: 'thd-scroll' }, el('table', { class: 'thd-table' },
-      el('thead', {}, el('tr', {}, ['Оценка', ...COLUMNS.map((c) => c[0]), 'Скриншоты'].map((h) => el('th', { textContent: h })))),
-      el('tbody', {}, ticketRow(self, null), results.map((r) => ticketRow(self, r, onCompare)))));
+  function resultTable(self, results, panels) {
+    const body = el('tbody', {}, ticketRow(self, null));
+    const groups = LEVELS.map((g) => ({ ...g, list: results.filter((r) => r.level === g.level) })).filter((g) => g.list.length > 0);
+    groups.forEach((g) => {
+      const button = el('button', { type: 'button', style: `color:${g.color}` }, g.title, el('span', { class: 'thd-count', textContent: String(g.list.length) }));
+      const head = el('tr', { class: 'thd-group' }, el('td', { colSpan: COLUMNS.length }, button));
+      let rows = null;
+      const setOpen = (open) => {
+        button.setAttribute('aria-expanded', String(open));
+        if (open) {
+          rows = rows || g.list.map((r) => ticketRow(self, r, panels.toggle));
+          head.after(...rows);
+        } else if (rows) {
+          if (rows.some((row) => panels.isUnder(row))) panels.close();
+          rows.forEach((row) => row.remove());
+        }
+      };
+      body.append(head);
+      // Слабые совпадения раскрыты, только если ничего сильнее нет
+      setOpen(g.open || (g.level === 1 && groups[0] === g));
+      button.addEventListener('click', () => setOpen(button.getAttribute('aria-expanded') !== 'true'));
+    });
+    return el('table', { class: 'thd-table' },
+      el('colgroup', {}, COLUMNS.map(([, width]) => el('col', { style: `width:${width}%` }))),
+      el('thead', {}, el('tr', {}, COLUMNS.map(([name]) => el('th', { textContent: name, scope: 'col' })))), body);
   }
 
   let closeCurrent = null;
 
-  async function openWindow(ticketId, screen) {
+  async function openWindow(ticketId, screen, opener) {
     if (closeCurrent) closeCurrent();
     let stopped = false;
     let panels = null;
-    const body = el('div', { id: 'thd-body' });
-    const actions = el('div', { style: 'display:flex;gap:8px' });
-    const modal = el('div', { id: 'thd-modal' },
-      el('div', { id: 'thd-head' }, el('h2', { textContent: `Дубли тикета ${ticketId}` }), actions,
-        el('button', { type: 'button', class: 'thd-act', textContent: 'Закрыть', onclick: () => close() })), body);
+    const main = el('button', { type: 'button', class: 'thd-act thd-main', hidden: true });
+    const closeButton = el('button', { type: 'button', class: 'thd-act thd-close', title: 'Закрыть (Esc)', textContent: '×', onclick: () => close() });
+    closeButton.setAttribute('aria-label', 'Закрыть');
+    const summary = el('p', { class: 'thd-summary', textContent: 'Читаю тикет…' });
+    summary.setAttribute('role', 'status');
+    const bar = el('div', { class: 'thd-bar' });
+    const head = el('div', { id: 'thd-head' },
+      el('div', { class: 'thd-title' }, el('h2', { textContent: `Дубли тикета ${ticketId}` }), main, closeButton), summary, bar);
+    const modal = el('div', { id: 'thd-modal' }, head);
     modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', `Дубли тикета ${ticketId}`);
     const overlay = el('div', { id: 'thd-overlay' }, modal);
-    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); close(); return; }
+      if (e.key !== 'Tab') return;
+      // Tab не должен уходить на страницу под окном
+      const items = [...modal.querySelectorAll('button')].filter((b) => b.offsetParent && !b.disabled);
+      const edge = e.shiftKey ? items[0] : items[items.length - 1];
+      if (document.activeElement === edge || !modal.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? items[items.length - 1] : items[0]).focus();
+      }
+    };
+    const pageOverflow = document.documentElement.style.overflow;
     function close() {
       stopped = true;
       overlay.remove();
+      document.documentElement.style.overflow = pageOverflow;
       document.removeEventListener('keydown', onKey, true);
       if (panels) panels.close();
       forgetOwnImages();
       stopWorker();
       closeCurrent = null;
+      if (opener && opener.isConnected) opener.focus({ preventScroll: true });
     }
     closeCurrent = close;
     overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
     document.addEventListener('keydown', onKey, true);
+    document.documentElement.style.overflow = 'hidden';
     document.body.append(overlay);
+    closeButton.focus({ preventScroll: true });
 
-    const progress = el('p', { class: 'thd-note' });
-    body.append(progress);
     let data;
     try {
-      data = await findDuplicates(ticketId, screen, (text) => { progress.textContent = text; }, () => stopped);
+      data = await findDuplicates(ticketId, screen, (text) => { summary.textContent = text; }, () => stopped);
     } catch (e) {
-      if (!stopped) progress.replaceWith(el('p', { class: 'thd-warn', textContent: `Проверить не получилось: ${e.message}.` }));
+      if (stopped) return;
+      bar.remove();
+      summary.textContent = 'Проверить не получилось.';
+      head.append(el('p', { class: 'thd-warn', textContent: `${e.message[0].toUpperCase()}${e.message.slice(1)}.` }));
       return;
     }
     if (stopped) return;
+    bar.remove();
 
-    const strong = data.results.filter((r) => r.level >= 2);
-    const weak = data.results.filter((r) => r.level === 1);
-    const rest = data.results.filter((r) => r.level === 0);
-    progress.textContent = `Найдено связанных тикетов: ${data.results.length}. Искал по: ${data.done.join(', ') || 'ничего не удалось проверить'}.`;
-    data.notes.forEach((n) => body.append(el('p', { class: 'thd-warn', textContent: n })));
+    const { self, results, notes, done } = data;
+    const strong = results.filter((r) => r.level >= 2);
+    const total = results.length;
+    if (done.length === 0) {
+      summary.textContent = 'Поиск не выполнен, о дублях судить нельзя.';
+    } else if (strong.length > 0) {
+      const closed = strong.filter((r) => r.closed).length;
+      summary.textContent = `Возможных дублей: ${strong.length}` +
+        `${closed > 0 ? `, из них уже закрыто: ${closed}` : ''}. Всего похожих и связанных тикетов: ${total}.`;
+    } else {
+      summary.textContent = total > 0 ? `Сильных совпадений нет. Просмотрено связанных тикетов: ${total}.` : 'Дублей не нашёл.';
+    }
+    notes.forEach((n) => head.append(el('p', { class: 'thd-warn', textContent: n })));
 
-    panels = createPanels(data.self);
-    const onCompare = panels.toggle;
-    if (strong.length === 0) {
-      body.append(el('p', { textContent: data.done.length > 0 ? 'Сильных совпадений нет.' : 'Поиск не выполнен, о дублях судить нельзя.' }));
+    panels = createPanels(self);
+    const body = el('div', { id: 'thd-body' }, resultTable(self, results, panels));
+    if (total === 0 && done.length > 0) {
+      body.append(el('div', { class: 'thd-empty' }, el('strong', { textContent: 'Других тикетов нет' }), 'Ни у этого игрока, ни с тем же кошельком или номером.'));
     }
-    body.append(resultTable(data.self, [...strong, ...weak], onCompare));
-    if (rest.length > 0) {
-      const more = el('button', { type: 'button', class: 'thd-act', style: 'margin-top:10px', textContent: `Показать остальные тикеты без совпадений (${rest.length})` });
-      more.addEventListener('click', () => more.replaceWith(resultTable(data.self, rest, onCompare)));
-      body.append(more);
-    }
+    const diagnostics = el('button', { type: 'button', class: 'thd-link', textContent: 'Скопировать диагностику', title: 'Имена полей сайта, без данных тикетов' });
+    diagnostics.addEventListener('click', () => copy(data.diagnostics, diagnostics, 'Скопировано'));
+    modal.append(body, el('div', { id: 'thd-foot' },
+      el('span', { textContent: done.length > 0 ? `Искал по: ${done.join(', ')}. Подсвечено то, что совпало с проверяемым тикетом.` : '' }), diagnostics));
 
     if (strong.length > 0) {
-      actions.append(copyButton(`Скопировать тикет и дубли (${strong.length})`,
-        () => [ticketId, ...strong.map((r) => r.ticket.ticketId)].join('\n'), 'thd-act'));
+      main.textContent = `Скопировать с дублями (${strong.length + 1})`;
+      main.title = 'Номер проверяемого тикета и всех возможных дублей, по одному в строке';
+      main.hidden = false;
+      main.addEventListener('click', () => copy([ticketId, ...strong.map((r) => r.ticket.ticketId)].join('\n'), main, 'Скопировано'));
     }
-    actions.append(copyButton('Диагностика', () => data.diagnostics, 'thd-act'));
+    if (done.length > 0) {
+      checked.set(ticketId, { level: strong.length > 0 ? strong[0].level : 0, count: strong.length });
+      addButtons();
+    }
   }
 
+  // Что уже проверили, пока открыта страница: ticketId → { level, count }
+  const checked = new Map();
+
   // ── Кнопка в строке ────────────────────────────────────────────────
+  // После проверки кнопка помнит результат. Меняем её, только если он другой:
+  // за изменениями страницы следит наблюдатель, иначе он вызовет нас снова.
+  function labelButton(btn, ticketId) {
+    const result = checked.get(ticketId);
+    const text = !result ? 'Дубли' : result.count > 0 ? `Дубли: ${result.count}` : 'Дублей нет';
+    if (btn.textContent === text && (btn.dataset.level || '') === (result ? String(result.level) : '')) return;
+    btn.textContent = text;
+    btn.title = result ? 'Проверить ещё раз' : 'Найти возможные дубли этого тикета';
+    if (result) btn.dataset.level = String(result.level);
+    else delete btn.dataset.level;
+  }
+
   function addButtons() {
     document.querySelectorAll('.table-wrapper table').forEach((table) => {
       const headers = tableHeaders(table);
@@ -1230,14 +1367,18 @@
       if (place === -1) return;
       table.querySelectorAll('tbody tr').forEach((row) => {
         const cell = row.children[place];
-        if (!cell || cell.querySelector('.thd-btn') || !ticketIdOf(row, headers)) return;
-        const btn = el('button', { type: 'button', class: 'thd-btn', textContent: 'Дубли', title: 'Найти возможные дубли этого тикета' });
+        const ticketId = cell && ticketIdOf(row, headers);
+        if (!ticketId) return;
+        const ready = cell.querySelector('.thd-btn');
+        if (ready) { labelButton(ready, ticketId); return; }
+        const btn = el('button', { type: 'button', class: 'thd-btn' });
+        labelButton(btn, ticketId);
         btn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
           // Номер читаем в момент клика: сайт переиспользует строки таблицы
           const id = ticketIdOf(row, tableHeaders(table));
-          if (id) openWindow(id, readScreen(table));
+          if (id) openWindow(id, readScreen(table), btn);
         });
         cell.append(btn);
       });
