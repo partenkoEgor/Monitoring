@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TH Management — Дубли тикета
 // @namespace    th-management-duplicate-finder
-// @version      0.1
+// @version      0.2
 // @description  Кнопка у каждого тикета в списке платёжных запросов: ищет другие тикеты этого игрока (Main account ID), тикеты с тем же кошельком пользователя, номером перевода и Transaction ID, сравнивает их с исходным и показывает возможные дубли в окне — с оценкой, совпавшими полями и сравнением скриншотов. Только читает: в тикетах ничего не меняется.
 // @match        https://th-managment.com/en/admin/backoffice/paymentsupport*
 // @match        https://my-managment.com/en/admin/backoffice/paymentsupport*
@@ -44,12 +44,15 @@
     // Сколько картинок одного тикета сравнивать и предел размера стороны
     maxImagesPerTicket: 8,
     maxImageSide: 2400,
+    // Ширина картинок в окне и сколько похожих пар показывать сразу
+    shownImageWidth: 720,
+    shownPairs: 3,
   };
 
   // ==================================================================
   // ЛОГИКА СРАВНЕНИЯ — без страницы, проверяется тестами в Node
   // ==================================================================
-  const Core = (function () {
+  function createCore() {
     const str = (v) => (v == null ? '' : String(v).trim());
 
     // Номер перевода: без пробелов, дефисов и ведущих нулей; O и 0, I/L и 1
@@ -485,7 +488,8 @@
       normNumber, normWallet, parseAmount, parseTime, isUsefulNumber, isSimilarNumber, isClosed,
       compare, rank, extractFiles, learnFields, toTicket, findMainAccountKey, locate, imageVerdict, BLOCK,
     };
-  })();
+  }
+  const Core = createCore();
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = Core;
@@ -556,9 +560,9 @@
     .thd-id { border:none; background:none; padding:0; color:inherit; font-size:12px; font-weight:600; font-family:inherit; text-decoration:underline; cursor:pointer; }
     .thd-same-char { background:${T.hit}; }
     .thd-diff-char { background:#D64545; color:#fff; }
-    .thd-shots { margin-top:18px; }
-    .thd-pair { margin-top:12px; padding:12px; border:1px solid ${T.border}; border-radius:8px; }
-    .thd-pair h3 { margin:0 0 8px; font-size:13px; font-weight:600; color:${T.strong}; }
+    .thd-table td.thd-panel { padding:12px 16px 16px; background:${T.panel}; }
+    .thd-panel h3 { margin:12px 0 8px; font-size:13px; font-weight:600; color:${T.strong}; }
+    .thd-panel .thd-note { margin:0; }
     .thd-pics { display:flex; gap:12px; flex-wrap:wrap; }
     .thd-pics figure { margin:0; flex:1 1 280px; max-width:460px; }
     .thd-pics figcaption { margin-bottom:4px; color:${T.dim}; }
@@ -767,7 +771,7 @@
       notes.push(`Не нашёл в ответе сайта: ${missing.join(', ')}. Включите эти колонки в Column settings. Если не поможет, нажмите «Диагностика» и пришлите текст.`);
     }
     const diagnostics = [
-      `Дубли тикета 0.1, ${location.hostname}`,
+      `Дубли тикета 0.2, ${location.hostname}`,
       `Поля ответа: ${[...new Set(first.rows.flatMap((r) => Object.keys(r)))].join(', ')}`,
       `Узнал: ${JSON.stringify(fields)}`,
       `Поля запроса страницы: ${pageKeys.join(', ') || 'запрос не пойман'}`,
@@ -793,31 +797,85 @@
     });
   }
 
-  function loadImage(file) {
-    if (imageCache.has(file.path)) return imageCache.get(file.path);
-    const job = (async () => {
-      const url = new URL(file.href, location.origin);
-      // Файлы берём только через просмотрщик админки
-      if (!/^\/admin\/amazon\/?$/.test(url.pathname)) throw new Error('незнакомая ссылка на файл');
-      const address = location.origin + url.pathname + url.search;
-      let blob;
+  async function loadImage(file) {
+    const url = new URL(file.href, location.origin);
+    // Файлы берём только через просмотрщик админки
+    if (!/^\/admin\/amazon\/?$/.test(url.pathname)) throw new Error('незнакомая ссылка на файл');
+    const address = location.origin + url.pathname + url.search;
+    let blob;
+    try {
+      const resp = await ownFetch.call(pageWindow, address, { credentials: 'same-origin' });
+      if (!resp.ok) throw new Error(`сайт ответил ${resp.status}`);
+      blob = await resp.blob();
+    } catch (e) {
+      // Сайт может перенаправить на хранилище, куда обычный запрос не пускают
+      blob = await gmBlob(address);
+    }
+    const buffer = await blob.arrayBuffer();
+    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))].join('.');
+    let bitmap;
+    try { bitmap = await createImageBitmap(new Blob([buffer])); } catch (e) { throw new Error('это не картинка'); }
+    return { bitmap, digest };
+  }
+
+  // Картинки проверяемого тикета нужны каждому сравнению — держим до
+  // закрытия окна. Чужие грузим на одно сравнение и сразу отпускаем.
+  function loadOwnImage(file) {
+    if (!imageCache.has(file.path)) {
+      const job = loadImage(file);
+      imageCache.set(file.path, job);
+      job.catch(() => imageCache.delete(file.path));
+    }
+    return imageCache.get(file.path);
+  }
+
+  function forgetOwnImages() {
+    imageCache.forEach((job) => job.then((img) => img.bitmap.close(), () => {}));
+    imageCache.clear();
+  }
+
+  // Поиск картинки в картинке считает отдельный поток, чтобы страница не
+  // замирала. Если сайт его не разрешает, считаем здесь же.
+  let worker = null;
+  let workerBroken = false;
+  let jobId = 0;
+  const jobs = new Map(); // номер → { a, b, resolve }
+
+  function locateImages(a, b) {
+    if (workerBroken) return Promise.resolve(Core.locate(a, b));
+    return new Promise((resolve) => {
+      const id = ++jobId;
+      jobs.set(id, { a, b, resolve });
       try {
-        const resp = await ownFetch.call(pageWindow, address, { credentials: 'same-origin' });
-        if (!resp.ok) throw new Error(`сайт ответил ${resp.status}`);
-        blob = await resp.blob();
+        if (!worker) {
+          const code = `const Core = (${createCore})(); onmessage = (e) => postMessage([e.data[0], Core.locate(e.data[1], e.data[2])]);`;
+          worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+          worker.onmessage = (e) => finishJob(e.data[0], e.data[1]);
+          worker.onerror = (e) => { e.preventDefault(); computeHere(); };
+        }
+        worker.postMessage([id, a, b]);
       } catch (e) {
-        // Сайт может перенаправить на хранилище, куда обычный запрос не пускают
-        blob = await gmBlob(address);
+        computeHere();
       }
-      const buffer = await blob.arrayBuffer();
-      const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))].join('.');
-      let bitmap;
-      try { bitmap = await createImageBitmap(new Blob([buffer])); } catch (e) { throw new Error('это не картинка'); }
-      return { bitmap, digest };
-    })();
-    imageCache.set(file.path, job);
-    job.catch(() => imageCache.delete(file.path));
-    return job;
+    });
+  }
+
+  function finishJob(id, result) {
+    const job = jobs.get(id);
+    jobs.delete(id);
+    if (job) job.resolve(result);
+  }
+
+  function computeHere() {
+    workerBroken = true;
+    [...jobs].forEach(([id, job]) => finishJob(id, Core.locate(job.a, job.b)));
+  }
+
+  // Прерывает счёт: ждать результата больше некому
+  function stopWorker() {
+    if (worker) worker.terminate();
+    worker = null;
+    [...jobs.keys()].forEach((id) => finishJob(id, null));
   }
 
   function draw(bitmap, scale) {
@@ -864,13 +922,18 @@
     return boxes;
   }
 
-  function compareImages(a, b) {
+  // В окне хватает уменьшенной копии: полные размеры съедают память вкладки
+  function toShow(canvas) {
+    return canvas.width <= CONFIG.shownImageWidth ? canvas : draw(canvas, CONFIG.shownImageWidth / canvas.width);
+  }
+
+  async function compareImages(a, b) {
     const side = Math.max(a.bitmap.width, a.bitmap.height, b.bitmap.width, b.bitmap.height);
     const scale = Math.min(1, CONFIG.maxImageSide / side);
     let ca = draw(a.bitmap, scale);
     let cb = draw(b.bitmap, scale);
-    if (a.digest === b.digest) return { ca, cb, found: null, verdict: { kind: 'same', text: 'это один и тот же файл' } };
-    let found = Core.locate(gray(ca), gray(cb));
+    if (a.digest === b.digest) return { ca: toShow(ca), cb: toShow(cb), verdict: { kind: 'same', text: 'это один и тот же файл' } };
+    let found = await locateImages(gray(ca), gray(cb));
     const ratioA = a.bitmap.width / a.bitmap.height;
     const ratioB = b.bitmap.width / b.bitmap.height;
     if (!found && a.bitmap.width !== b.bitmap.width && Math.abs(ratioA / ratioB - 1) < 0.02) {
@@ -882,80 +945,137 @@
       const cut = (c) => { const o = document.createElement('canvas'); o.width = width; o.height = h; o.getContext('2d').drawImage(c, 0, 0); return o; };
       const ea = cut(da);
       const eb = cut(db);
-      found = Core.locate(gray(ea), gray(eb));
+      found = await locateImages(gray(ea), gray(eb));
       if (found) { ca = ea; cb = eb; }
     }
-    if (found) {
-      const big = found.swapped ? cb : ca;
-      const small = found.swapped ? ca : cb;
-      const outline = (c, color, x, y, w, h) => {
-        const p = c.getContext('2d');
-        p.strokeStyle = color;
-        p.lineWidth = Math.max(2, Math.round(c.width / 270));
-        p.strokeRect(x, y, w, h);
-      };
-      if (found.area < 0.9) outline(big, ACCENT, found.ox, found.oy, small.width, small.height);
-      // Соседние блоки обводим одной рамкой с отступом, чтобы не закрыть цифры
-      joinBlocks(found.bad).forEach(([x, y, w, h]) => {
-        const pad = 6;
-        outline(small, '#E5484D', x - pad, y - pad, w + pad * 2, h + pad * 2);
-        outline(big, '#E5484D', found.ox + x - pad, found.oy + y - pad, w + pad * 2, h + pad * 2);
-      });
-    }
-    return { ca, cb, found, verdict: Core.imageVerdict(found) };
+    const verdict = Core.imageVerdict(found);
+    if (!found) return { verdict };
+    const big = found.swapped ? cb : ca;
+    const small = found.swapped ? ca : cb;
+    const outline = (c, color, x, y, w, h) => {
+      const p = c.getContext('2d');
+      p.strokeStyle = color;
+      p.lineWidth = Math.max(2, Math.round(c.width / 270));
+      p.strokeRect(x, y, w, h);
+    };
+    if (found.area < 0.9) outline(big, ACCENT, found.ox, found.oy, small.width, small.height);
+    // Соседние блоки обводим одной рамкой с отступом, чтобы не закрыть цифры
+    joinBlocks(found.bad).forEach(([x, y, w, h]) => {
+      const pad = 6;
+      outline(small, '#E5484D', x - pad, y - pad, w + pad * 2, h + pad * 2);
+      outline(big, '#E5484D', found.ox + x - pad, found.oy + y - pad, w + pad * 2, h + pad * 2);
+    });
+    return { ca: toShow(ca), cb: toShow(cb), verdict };
   }
 
-  async function showImages(self, other, box, isStopped) {
+  // Наполняет раскрытый блок. true — сравнение дошло до конца, false — блок закрыли
+  async function fillPanel(self, other, box, isStopped) {
     const mine = imagesOf(self);
     const theirs = imagesOf(other);
-    const section = el('section', { class: 'thd-pair' }, el('h3', { textContent: `Скриншоты: ${self.ticketId} и ${other.ticketId}` }));
     const status = el('p', { class: 'thd-note', textContent: 'Загружаю скриншоты…' });
-    section.append(status);
-    box.prepend(section);
-    section.scrollIntoView({ block: 'start' });
-    if (mine.length === 0 || theirs.length === 0) {
-      status.textContent = `Сравнивать нечего: в тикете ${mine.length === 0 ? self.ticketId : other.ticketId} нет картинок.`;
-      return;
-    }
+    box.replaceChildren(status);
+    // Блок могли открыть и сразу закрыть — тогда ничего не грузим
+    await sleep(200);
+    if (isStopped()) return false;
     const errors = new Set();
-    const load = async (t, files) => {
+    const loaded = [];
+    const load = async (t, files, get) => {
       const out = [];
       for (const f of files) {
-        try { out.push(await loadImage(f)); } catch (e) { errors.add(`${t.ticketId}: ${e.message}`); }
+        if (isStopped()) break;
+        try {
+          const img = await get(f);
+          // Один и тот же файл бывает приложен к тикету несколько раз
+          if (!out.some((x) => x.digest === img.digest)) out.push(img);
+        } catch (e) { errors.add(`${t.ticketId}: ${e.message}`); }
       }
       return out;
     };
-    const a = await load(self, mine);
-    const b = await load(other, theirs);
-    let best = 0;
-    const order = { same: 3, fragment: 3, marked: 2, different: 1 };
-    const pairs = [];
-    for (const x of a) {
-      for (const y of b) {
-        if (isStopped()) return;
-        status.textContent = `Сравниваю: ${pairs.length + 1} из ${a.length * b.length}…`;
-        await sleep(0); // даём странице перерисоваться
-        const r = compareImages(x, y);
-        pairs.push(r);
-        best = Math.max(best, order[r.verdict.kind]);
+    const order = { same: 3, fragment: 3, marked: 2 };
+    const similar = [];
+    let checked = 0;
+    try {
+      const a = await load(self, mine, loadOwnImage);
+      const b = await load(other, theirs, async (f) => {
+        const img = await loadImage(f);
+        loaded.push(img);
+        return img;
+      });
+      for (const x of a) {
+        for (const y of b) {
+          if (isStopped()) return false;
+          status.textContent = `Сравниваю: ${checked + 1} из ${a.length * b.length}…`;
+          await sleep(0); // даём странице перерисоваться
+          const r = await compareImages(x, y);
+          checked++;
+          if (order[r.verdict.kind]) similar.push(r);
+        }
       }
+    } finally {
+      loaded.forEach((img) => img.bitmap.close());
     }
-    const similar = pairs.filter((p) => p.verdict.kind !== 'different');
+    if (isStopped()) return false;
+
     const parts = [];
-    if (pairs.length > 0) {
+    if (checked > 0) {
       parts.push(similar.length > 0
-        ? `Похожих пар: ${similar.length} из ${pairs.length}.`
-        : `Проверено пар: ${pairs.length}, одинаковых картинок и вырезанных кусков не нашёл.`);
+        ? `Похожих пар: ${similar.length} из ${checked}.`
+        : `Проверено пар: ${checked}, одинаковых картинок и вырезанных кусков не нашёл.`);
     }
     if (errors.size > 0) parts.push(`Не загрузилось: ${[...errors].join('; ')}.`);
     status.textContent = parts.join(' ');
-    similar.sort((p, q) => order[q.verdict.kind] - order[p.verdict.kind]).forEach((p) => {
-      section.append(
-        el('h3', { textContent: p.verdict.text }),
+    similar.sort((p, q) => order[q.verdict.kind] - order[p.verdict.kind]);
+    const show = (list) => list.forEach((p) => {
+      box.append(
+        el('h3', { textContent: p.verdict.text[0].toUpperCase() + p.verdict.text.slice(1) }),
         el('div', { class: 'thd-pics' },
           el('figure', {}, el('figcaption', { textContent: self.ticketId }), p.ca),
           el('figure', {}, el('figcaption', { textContent: other.ticketId }), p.cb)));
     });
+    show(similar.slice(0, CONFIG.shownPairs));
+    const hidden = similar.slice(CONFIG.shownPairs);
+    if (hidden.length > 0) {
+      const more = el('button', { type: 'button', class: 'thd-act', style: 'margin-top:12px', textContent: `Показать ещё пары (${hidden.length})` });
+      more.addEventListener('click', () => { more.remove(); show(hidden); });
+      box.append(more);
+    }
+    return errors.size === 0;
+  }
+
+  // Скриншоты раскрываются под строкой тикета. Открыт всегда один блок:
+  // повторный клик его закрывает, клик у другого тикета — переключает.
+  // Готовое сравнение запоминается, незаконченное при закрытии прерывается.
+  function createPanels(self) {
+    const ready = new Map(); // ticketId → готовое содержимое
+    let current = null;
+    function close() {
+      if (!current) return;
+      current.stopped = true;
+      stopWorker();
+      current.row.remove();
+      current.button.textContent = current.label;
+      current.button.setAttribute('aria-expanded', 'false');
+      current = null;
+    }
+    async function toggle(ticket, afterRow, button) {
+      const wasOpen = current && current.button === button;
+      close();
+      if (wasOpen) return;
+      const box = ready.get(ticket.ticketId) || el('div');
+      const row = el('tr', {}, el('td', { class: 'thd-panel', colSpan: afterRow.children.length }, box));
+      const panel = { row, button, label: button.textContent, stopped: false };
+      current = panel;
+      button.textContent = 'Свернуть';
+      button.setAttribute('aria-expanded', 'true');
+      afterRow.after(row);
+      if (ready.has(ticket.ticketId)) return;
+      try {
+        if (await fillPanel(self, ticket, box, () => panel.stopped)) ready.set(ticket.ticketId, box);
+      } catch (e) {
+        box.replaceChildren(el('p', { class: 'thd-note', textContent: `Сравнить не получилось: ${e.message}.` }));
+      }
+    }
+    return { toggle, close };
   }
 
   // ── Окно ───────────────────────────────────────────────────────────
@@ -1022,10 +1142,8 @@
     if (!result) shots.append(String(count));
     else if (count > 0 && imagesOf(self).length > 0) {
       const b = el('button', { type: 'button', class: 'thd-act', textContent: `Сравнить (${count})` });
-      b.addEventListener('click', async () => {
-        b.disabled = true;
-        try { await onCompare(t); } finally { b.disabled = false; }
-      });
+      b.setAttribute('aria-expanded', 'false');
+      b.addEventListener('click', () => onCompare(t, tr, b));
       shots.append(b);
     } else shots.append('—');
     tr.append(shots);
@@ -1043,6 +1161,7 @@
   async function openWindow(ticketId, screen) {
     if (closeCurrent) closeCurrent();
     let stopped = false;
+    let panels = null;
     const body = el('div', { id: 'thd-body' });
     const actions = el('div', { style: 'display:flex;gap:8px' });
     const modal = el('div', { id: 'thd-modal' },
@@ -1056,7 +1175,9 @@
       stopped = true;
       overlay.remove();
       document.removeEventListener('keydown', onKey, true);
-      imageCache.clear();
+      if (panels) panels.close();
+      forgetOwnImages();
+      stopWorker();
       closeCurrent = null;
     }
     closeCurrent = close;
@@ -1081,8 +1202,8 @@
     progress.textContent = `Найдено связанных тикетов: ${data.results.length}. Искал по: ${data.done.join(', ') || 'ничего не удалось проверить'}.`;
     data.notes.forEach((n) => body.append(el('p', { class: 'thd-warn', textContent: n })));
 
-    const shots = el('div', { class: 'thd-shots' });
-    const onCompare = (t) => showImages(data.self, t, shots, () => stopped);
+    panels = createPanels(data.self);
+    const onCompare = panels.toggle;
     if (strong.length === 0) {
       body.append(el('p', { textContent: data.done.length > 0 ? 'Сильных совпадений нет.' : 'Поиск не выполнен, о дублях судить нельзя.' }));
     }
@@ -1092,7 +1213,6 @@
       more.addEventListener('click', () => more.replaceWith(resultTable(data.self, rest, onCompare)));
       body.append(more);
     }
-    body.append(shots);
 
     if (strong.length > 0) {
       actions.append(copyButton(`Скопировать тикет и дубли (${strong.length})`,
