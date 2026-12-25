@@ -1,12 +1,16 @@
 // ==UserScript==
 // @name         TH Management — Дубли тикета
 // @namespace    th-management-duplicate-finder
-// @version      0.3
-// @description  Кнопка у каждого тикета в списке платёжных запросов: ищет другие тикеты этого игрока (Main account ID), тикеты с тем же кошельком пользователя, номером перевода и Transaction ID, сравнивает их с исходным и показывает возможные дубли в окне — с оценкой, совпавшими полями и сравнением скриншотов. Только читает: в тикетах ничего не меняется.
+// @version      0.4
+// @description  Кнопка у каждого тикета в списке платёжных запросов и на странице приоритетов (paymentticketpriority): ищет другие тикеты этого игрока (Main account ID), тикеты с тем же кошельком пользователя, номером перевода и Transaction ID, сравнивает их с исходным и показывает возможные дубли в окне — с оценкой, совпавшими полями и сравнением скриншотов. Только читает: в тикетах ничего не меняется.
 // @match        https://th-managment.com/en/admin/backoffice/paymentsupport*
+// @match        https://th-managment.com/en/admin/backoffice/paymentticketpriority*
 // @match        https://my-managment.com/en/admin/backoffice/paymentsupport*
+// @match        https://my-managment.com/en/admin/backoffice/paymentticketpriority*
 // @match        https://managment.io/en/admin/backoffice/paymentsupport*
+// @match        https://managment.io/en/admin/backoffice/paymentticketpriority*
 // @match        https://webmanegment.com/en/admin/backoffice/paymentsupport*
+// @match        https://webmanegment.com/en/admin/backoffice/paymentticketpriority*
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @connect      self
@@ -516,6 +520,10 @@
     { level: 0, color: T.gray, title: 'Без совпадений', open: false },
   ];
   const MAIN_KEY_STORE = 'thd-main-account-key';
+  const FIELDS_STORE = 'thd-fields';
+  // На других страницах (paymentticketpriority) колонки и запросы свои,
+  // поэтому имена полей узнаём только на списке платёжных запросов.
+  const ON_LIST = location.pathname.toLowerCase().startsWith(CONFIG.listUrl);
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const clean = (s) => String(s == null ? '' : s).replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
@@ -630,7 +638,7 @@
   }
 
   function noteListRequest(body) {
-    if (typeof body !== 'string' || !body.includes('idTicket')) return;
+    if (!ON_LIST || typeof body !== 'string' || !body.includes('idTicket')) return;
     const parsed = JSON.parse(body);
     if (!parsed || typeof parsed !== 'object' || !('page' in parsed) || !('perPage' in parsed)) return;
     pageKeys = Object.keys(parsed);
@@ -719,6 +727,13 @@
     return [...table.querySelectorAll('thead th')].map((th) => headerName(th.textContent));
   }
 
+  // На странице приоритетов колонка с номером может называться иначе
+  function ticketColumn(headers) {
+    const exact = headers.indexOf('ticket id');
+    if (exact !== -1 || ON_LIST) return exact;
+    return headers.findIndex((h) => /^(id ticket|id of ticket|ticket|ticket (number|no\.?|№|#))$/.test(h));
+  }
+
   // Подсветка дублей Team B дописывает в ячейку бейджи, а само значение
   // держит в .b-value
   function cellText(cell) {
@@ -726,7 +741,7 @@
   }
 
   function ticketIdOf(row, headers) {
-    const cell = row.children[headers.indexOf('ticket id')];
+    const cell = row.children[ticketColumn(headers)];
     const m = cell && cellText(cell).match(/^\d+/);
     return m ? m[0] : '';
   }
@@ -740,6 +755,20 @@
     }).filter((r) => r.ticketId).slice(0, CONFIG.perPage);
   }
 
+  function knownFields(rows, screen) {
+    const learned = Core.learnFields(rows, screen);
+    if (ON_LIST) {
+      localStorage.setItem(FIELDS_STORE, JSON.stringify(learned));
+      return learned;
+    }
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(FIELDS_STORE)) || {}; } catch (e) { /* узнаем заново */ }
+    Object.entries(saved).forEach(([field, key]) => {
+      if (rows.some((row) => key in row)) learned[field] = key;
+    });
+    return learned;
+  }
+
   // ── Поиск ──────────────────────────────────────────────────────────
   async function findDuplicates(ticketId, screen, report, isStopped) {
     report('Читаю тикет…');
@@ -748,7 +777,7 @@
     if (isStopped()) throw new Stopped();
     const own = first.rows.find((r) => String(r.idTicket) === ticketId);
     if (!own) throw new Error('сайт не вернул этот тикет');
-    const fields = Core.learnFields(first.rows, screen);
+    const fields = knownFields(first.rows, screen);
     const self = Core.toTicket(own, fields);
     const notes = [];
     const found = new Map();
@@ -760,7 +789,7 @@
         ? { name: 'Main account ID', filter: { [mainKey]: self.userId }, main: true }
         : { name: 'User ID', filter: { userId: self.userId }, keep: (t) => t.userId === self.userId });
       if (!mainKey) {
-        notes.push('Связанные аккаунты пока не ищу: не знаю, как сайт называет фильтр «Main account ID». Один раз введите в него любой номер и нажмите Apply, скрипт запомнит.');
+        notes.push('Связанные аккаунты пока не ищу: не знаю, как сайт называет фильтр «Main account ID». Один раз введите в него любой номер на странице List of payment queries и нажмите Apply, скрипт запомнит.');
       }
     }
     const wallet = Core.normWallet(self.userWallet);
@@ -815,10 +844,10 @@
     const missing = [['amount', 'сумму'], ['paymentDate', 'дату платежа'], ['transferNumber', 'номер перевода']]
       .filter(([f]) => !fields[f]).map(([, label]) => label);
     if (missing.length > 0) {
-      notes.push(`Не нашёл в ответе сайта: ${missing.join(', ')}. Включите эти колонки в Column settings. Если не поможет, нажмите «Диагностика» и пришлите текст.`);
+      notes.push(`Не нашёл в ответе сайта: ${missing.join(', ')}. ${ON_LIST ? 'Включите эти колонки в Column settings.' : 'Один раз проверьте любой тикет на странице List of payment queries с этими колонками.'} Если не поможет, скопируйте диагностику внизу окна и пришлите текст.`);
     }
     const diagnostics = [
-      `Дубли тикета 0.3, ${location.hostname}`,
+      `Дубли тикета 0.4, ${location.hostname}`,
       `Поля ответа: ${[...new Set(first.rows.flatMap((r) => Object.keys(r)))].join(', ')}`,
       `Узнал: ${JSON.stringify(fields)}`,
       `Поля запроса страницы: ${pageKeys.join(', ') || 'запрос не пойман'}`,
@@ -1360,11 +1389,14 @@
   }
 
   function addButtons() {
-    document.querySelectorAll('.table-wrapper table').forEach((table) => {
+    document.querySelectorAll(ON_LIST ? '.table-wrapper table' : 'table:not(.thd-table)').forEach((table) => {
       const headers = tableHeaders(table);
-      if (!headers.includes('ticket id')) return;
-      const place = headers.includes('ticket history') ? headers.indexOf('ticket history') : headers.indexOf('actions');
-      if (place === -1) return;
+      const idColumn = ticketColumn(headers);
+      if (idColumn === -1) return;
+      const usual = ['ticket history', 'actions'].map((h) => headers.indexOf(h)).find((i) => i !== -1);
+      // Вне основного списка этих колонок может не быть: ставим рядом с номером
+      const place = usual === undefined && !ON_LIST ? idColumn : usual;
+      if (place === undefined) return;
       table.querySelectorAll('tbody tr').forEach((row) => {
         const cell = row.children[place];
         const ticketId = cell && ticketIdOf(row, headers);
